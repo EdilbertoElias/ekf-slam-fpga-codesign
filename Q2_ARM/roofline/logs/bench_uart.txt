@@ -1,0 +1,7 @@
+platform=Zynq-7000 Cortex-A9 bare-metal (Vitis standalone)
+cpu_hz=666666687
+peak_scalar_gflops=0.6667
+bw_L1_gbs=2.2389
+bw_L2_gbs=2.2437
+bw_DRAM_gbs=1.1290
+AUTO_CAMPAIGN_COMPLETE=YES

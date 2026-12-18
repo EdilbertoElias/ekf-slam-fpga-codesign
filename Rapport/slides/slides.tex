@@ -1,0 +1,440 @@
+% ======================================================================
+% CSC_5RO06_TA - Projet 1 (2026) : soutenance
+% Beamer, theme Madrid (bleu et blanc). Compiler : pdflatex slides.tex (x2) ou Overleaf.
+% Figures : dossier figures/ (copie de Rapport/figures/).
+% ======================================================================
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usetheme{Madrid}
+\usecolortheme{default}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{caption}[numbered]
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage{icomma}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+
+\graphicspath{{figures/}{../figures/}}
+
+\newcommand{\gros}[1]{{\usebeamercolor[fg]{structure}\textbf{#1}}}
+
+\title[EKF-SLAM : PC, ARM et FPGA]{Co-conception matérielle/logicielle d'un EKF-SLAM 2D}
+\subtitle{Évaluation sur PC, sur ARM Cortex-A9 et sur FPGA Zynq}
+\author[Groupe]{Edilberto ELIAS XAVIER JUNIOR \and Gustavo DE MACENA BARRETO \and João victor FERRO AMOROSINI \and Luiza GONCALVES SOARES}
+\institute[ENSTA Paris]{ENSTA Paris -- CSC\_5RO06\_TA\\Accélérateurs matériels pour l'IA et la robotique}
+\date[13/10/2026]{13 octobre 2026}
+
+\begin{document}
+
+% ----------------------------------------------------------------------
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Plan}
+  \tableofcontents
+\end{frame}
+
+% ======================================================================
+\section{Contexte et application}
+
+\begin{frame}{Contexte et objectif}
+  \begin{itemize}
+    \item \gros{Co-conception} : répartir une application entre logiciel et accélérateur matériel
+    \item Trois configurations évaluées :
+      \begin{enumerate}
+        \item PC : Intel Core i7-11800H
+        \item Processeur embarqué : ARM Cortex-A9 de la Zybo Z7-20
+        \item ARM + accélérateur sur le FPGA du Zynq XC7Z020
+      \end{enumerate}
+    \item Application choisie : \gros{EKF-SLAM 2D} (localisation et cartographie simultanées)
+    \item Règle fixée dès le départ : un résultat \gros{identique bit à bit} dans toutes les configurations
+  \end{itemize}
+  \vfill
+  \begin{block}{Message central}
+    Le noyau de l'EKF est limité par la \textbf{mémoire}, pas par le calcul :
+    cela explique tous les résultats, du PC jusqu'au FPGA.
+  \end{block}
+\end{frame}
+
+\begin{frame}{L'application et ses données}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item État $x = [x, y, \theta, m_{1,x}, m_{1,y}, \dots]$, dimension $n = 3 + 2N \le 835$
+        \item Chaque observation met à jour la covariance :
+          \[ P \leftarrow P - K\,(PH^\top)^\top \]
+          mise à jour de rang 2, $O(n^2)$ : le \gros{downdate}
+        \item 218\,439 mises à jour sur les deux séquences
+        \item $P$ : 5,6\,Mo réservés ($835^2$ doubles), 5,2\,Mo au plus utilisés ($809^2$)
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{table}
+        \small
+        \begin{tabular}{lrr}
+          \toprule
+           & Forest01 & Forest02 \\
+          \midrule
+          Pas (10\,Hz) & 617 & 1063 \\
+          Durée réelle (s) & 62,1 & 107,1 \\
+          Observations & 84\,668 & 152\,460 \\
+          Dimension max. & 809 & 765 \\
+          \bottomrule
+        \end{tabular}
+      \end{table}
+      \centering\small Deux jeux réels en forêt, \textbf{169\,s} de séquence au total
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ======================================================================
+\section{Q1 -- PC}
+
+\begin{frame}{Q1 : où passe le temps ?}
+  \begin{columns}[c]
+    \begin{column}{0.6\textwidth}
+      \includegraphics[width=\textwidth]{fig3_points_chauds.png}
+    \end{column}
+    \begin{column}{0.38\textwidth}
+      \begin{itemize}
+        \item Le downdate de covariance représente \gros{97,5\,\%} du temps
+        \item Loi d'Amdahl : accélérer ce seul noyau donne au plus $\times 40$
+        \item C'est la cible de toutes les optimisations, et le candidat naturel pour le FPGA
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Q1 : compilateur, algorithme et OpenMP}
+  \begin{columns}[c]
+    \begin{column}{0.58\textwidth}
+      \includegraphics[width=\textwidth]{fig1_temps_options_variantes.png}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \begin{itemize}
+        \item 3 variantes du noyau $\times$ 6 jeux d'options gcc
+        \item V0 \texttt{-O0} : 412,8\,s $\rightarrow$ V2 \texttt{-O3 -march=native} : \gros{19,1\,s} ($\times 21,6$ sur 1 cœur)
+        \item V2 lit $P$ par lignes : le compilateur peut vectoriser
+        \item OpenMP : $\times 2,66$ sur 8 threads $\rightarrow$ \gros{7,5\,s}, soit $\times 55$ au total
+        \item Limites : partie séquentielle et bande passante partagée
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Q1 : modèle roofline}
+  \begin{columns}[c]
+    \begin{column}{0.58\textwidth}
+      \includegraphics[width=\textwidth]{fig4_roofline.png}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \begin{itemize}
+        \item Performance $\le \min(\text{crête de calcul},\; I \times \text{bande passante})$
+        \item 4 flop pour 16 octets : $I = $ \gros{0,25 flop/octet}
+        \item Très à gauche du coude : le noyau est \gros{limité par la mémoire}
+      \end{itemize}
+      \vspace{1em}
+      \begin{alertblock}{Idée directrice}
+        Réduire ou accélérer le \emph{trafic mémoire}, pas seulement le calcul.
+      \end{alertblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ======================================================================
+\section{Q2 -- ARM Cortex-A9}
+
+\begin{frame}{Q2 : portage sur ARM Cortex-A9}
+  \begin{columns}[c]
+    \begin{column}{0.58\textwidth}
+      \includegraphics[width=\textwidth]{fig1_q2_temps_arm_pc.png}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \begin{itemize}
+        \item Bare-metal, Cortex-A9 à 667\,MHz, 1 cœur, même code (V2)
+        \item Résultat identique au PC
+        \item \texttt{-O0} : 5662\,s $\rightarrow$ \texttt{-O3} : \gros{1904\,s}
+        \item Gain des options : $\times 3$ seulement (contre $\times 6$ sur PC)
+        \item ARM \gros{67 fois plus lent} que le PC en \texttt{-O3}
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Q2 : roofline mesuré sur la carte et temps réel}
+  \begin{columns}[c]
+    \begin{column}{0.58\textwidth}
+      \includegraphics[width=\textwidth]{fig4_q2_roofline.png}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \begin{itemize}
+        \item Plafonds mesurés : 0,667\,GFLOP/s ; DDR \gros{1,13\,Go/s}
+        \item $P$ (5,2\,Mo) $\gg$ cache L2 (512\,Kio) : plafond DDR
+        \item Le noyau atteint \gros{65\,\%} de la DDR dès \texttt{-O3} : le compilateur n'a plus de marge
+        \item Temps réel : \gros{11 fois trop lent} (1,26\,s par pas pour 100\,ms)
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Ce que la Q2 impose à l'accélérateur}
+  \begin{itemize}
+    \item $P$ (5,2\,Mo) ne tient pas dans la BRAM du XC7Z020 (4,9\,Mb $\approx$ 630\,Kio) : elle reste en DDR
+    \item Donc : \gros{lire et écrire $P$ une seule fois, en flux continu}, ligne par ligne
+    \item $K$ et $PH^\top$ ($n \times 2$, 13\,Ko) sont copiés en BRAM au début de l'appel
+    \item Calcul en \gros{double}, dans le même ordre que V2 : résultat identique bit à bit
+  \end{itemize}
+  \vfill
+  \begin{alertblock}{Conséquence}
+    Le gain dépendra surtout de la \textbf{bande passante}, pas du nombre d'unités de calcul.
+  \end{alertblock}
+\end{frame}
+
+% ======================================================================
+\section{Q3 -- Estimation HLS}
+
+\begin{frame}{Q3 : accélérateur HLS et exploration des directives}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \small
+        \item Vitis HLS 2026.1 (successeur de Vivado HLS 2019), \texttt{xc7z020clg400-1}
+        \item Validation C : identique bit à bit, $n = 3 \dots 835$
+        \item 10 configurations : \texttt{PIPELINE} (II = 8, 4, 2, 1), horloge (100 / 150 / 200\,MHz), \texttt{UNROLL}, simple précision, variante « naïve »
+        \item Deux ports AXI pour $P$ (lecture / écriture)
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{table}
+        \small
+        \begin{tabular}{lrrr}
+          \toprule
+          Config. & Latence & LUT & DSP \\
+          \midrule
+          \texttt{naive\_inplace} & 153,5\,ms & 10,3\,\% & 6,4\,\% \\
+          \texttt{ii4}            &  27,9\,ms & 12,2\,\% & 9,1\,\% \\
+          \texttt{ii2}            &  14,0\,ms & 12,3\,\% & 9,1\,\% \\
+          \texttt{ii1}, 100\,MHz  &   7,0\,ms & 15,5\,\% & 15,5\,\% \\
+          \texttt{ii1}, 150\,MHz  & \textbf{4,7\,ms} & 15,5\,\% & 15,5\,\% \\
+          \bottomrule
+        \end{tabular}
+      \end{table}
+      \centering\small Pire cas $n = 835$ ; \texttt{ii1} = \gros{1 élément par cycle}
+    \end{column}
+  \end{columns}
+  \vfill
+  \begin{block}{Interface}
+    \small Un seul pointeur pour lire et écrire $P$ : II = 22, soit 22 fois plus lent.
+    L'accès mémoire compte autant que les directives.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Q3 : front de Pareto (estimations)}
+  \centering
+  \includegraphics[width=0.8\textwidth]{fig5_q3_pareto.png}
+  \begin{itemize}
+    \small
+    \item Front décroissant : moins de latence demande plus de ressources, avec un rendement décroissant
+    \item \texttt{unroll2} dominé : le port de 64 bits fournit 1 élément par cycle, dupliquer le calcul n'aide pas
+    \item Simple précision : ressources divisées par 2, \gros{même latence}, résultat différent : écartée
+  \end{itemize}
+\end{frame}
+
+% ======================================================================
+\section{Q4 -- Mesures sur FPGA}
+
+\begin{frame}{Q4 : intégration sur le Zynq}
+  \begin{columns}[c]
+    \begin{column}{0.55\textwidth}
+      \centering
+      \begin{tikzpicture}[
+          bloc/.style={draw, thick, rounded corners, minimum width=2.6cm, minimum height=1cm,
+                       align=center, fill=blue!8},
+          fl/.style={-{Latex[length=2.5mm]}, thick},
+          fl2/.style={Latex-Latex, thick}]
+        \node[bloc] (arm) {ARM Cortex-A9\\(PS)};
+        \node[bloc, right=2.2cm of arm] (acc) {Accélérateur\\HLS (PL)};
+        \node[bloc, below=1.6cm of arm, xshift=2.4cm] (ddr) {DDR3L\\1\,Gio};
+        \draw[fl] (arm) -- node[above, font=\small]{\texttt{M\_AXI\_GP0}} node[below, font=\scriptsize]{commande} (acc);
+        \draw[fl2] (acc) -- node[right, font=\small, align=left, xshift=3mm]{\texttt{S\_AXI\_HP0}\\64 bits} node[left, font=\scriptsize, xshift=-3mm]{données} (ddr);
+        \draw[fl2, dashed] (arm) -- node[left, font=\scriptsize]{cache} (ddr);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \begin{itemize}
+        \item 6 circuits complets construits par script Tcl : \gros{tous respectent le timing}
+        \item Circuit complet (\texttt{ii1}) : 13,7\,\% LUT, 15,5\,\% DSP, 7,1\,\% BRAM, 1,70\,W
+        \item L'accélérateur lit la DDR sans passer par les caches de l'ARM
+        \item Cohérence par logiciel : \emph{flush} avant, \emph{invalidation} après
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Q4 : mesures sur la carte}
+  \centering
+  \includegraphics[width=0.8\textwidth]{fig6_q4_pareto.png}
+  \begin{columns}[T]
+    \begin{column}{0.32\textwidth}
+      \centering\gros{Identique bit à bit}\\\small 6 configurations, $n = 16 \dots 835$
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \centering\gros{80\,\%} du débit estimé\\\small 1,81\,Go/s par HP0 (lecture + écriture, 142,9\,MHz)
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \centering\gros{Pareto confirmé}\\\small mais la variante « naïve » devient dominée (4,8 fois plus lente que prévu)
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Q4 : estimation HLS et mesure ($n = 835$)}
+  \begin{table}
+    \small
+    \begin{tabular}{lrrrrr}
+      \toprule
+      Configuration & Calcul mesuré & Estimation HLS & Efficacité & Total (cache compris) & / ARM \\
+      \midrule
+      \texttt{ii1}, 142,9\,MHz & 6,18\,ms  & 4,90\,ms  & 79\,\% & 6,62\,ms  & \textbf{2,38} \\
+      \texttt{ii1}, 100\,MHz   & 8,71\,ms  & 7,01\,ms  & 80\,\% & 9,15\,ms  & 1,72 \\
+      \texttt{ii2}             & 14,9\,ms  & 14,0\,ms  & 94\,\% & 15,4\,ms  & 1,03 \\
+      \texttt{ii4}             & 28,9\,ms  & 27,9\,ms  & 97\,\% & 29,3\,ms  & 0,54 \\
+      \texttt{naive\_inplace}  & 735,3\,ms & 153,5\,ms & 21\,\% & 735,7\,ms & 0,02 \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+  \begin{itemize}
+    \item Logiciel sur l'ARM : 15,8\,ms. Plus une configuration demande de bande passante, plus elle s'écarte de HLS, qui suppose une mémoire idéale
+    \item Variante naïve : chaque lecture attend un aller-retour complet vers la DDR ($\approx$\,105 cycles, HLS en supposait 22)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Q4 : application complète}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{table}
+        \small
+        \begin{tabular}{lrr}
+          \toprule
+           & ARM seul (Q2) & ARM + FPGA \\
+          \midrule
+          Forest01 (s) & 775,8 & 499,3 \\
+          Forest02 (s) & 1127,9 & 755,0 \\
+          \textbf{Total (s)} & \textbf{1903,8} & \textbf{1254,2} \\
+          RMSE (m) & 1,628 / 3,965 & 1,628 / 3,965 \\
+          Énergie estimée & 2,9\,kJ & 2,1\,kJ \\
+          \bottomrule
+        \end{tabular}
+      \end{table}
+      \centering\gros{Accélération $\times 1,52$}, même résultat
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item Downdate $\times 1,55$ ; le cache coûte 8\,\% de son temps
+        \item Coût fixe du cache : l'accélérateur ne gagne qu'à partir de $n \approx 300$ (dans l'EKF, $n \approx 450$ à $800$)
+        \item Énergie estimée : \gros{$-27$\,\%}
+        \item Encore \gros{7,4 fois trop lent} pour le temps réel
+        \item Estimation Q3 ($\approx \times 3$) : mémoire idéale et 150\,MHz
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ======================================================================
+\section{Comparaison et conclusion}
+
+\begin{frame}{Comparaison des trois configurations}
+  \begin{table}
+    \small
+    \begin{tabular}{lrrrr}
+      \toprule
+      Configuration & Temps (s) & Temps réel / calcul & Puissance (W) & Énergie (kJ) \\
+      \midrule
+      PC, V3, 8 threads              &    7,5 & \textbf{22,5} & 45$^{a}$    & 0,34$^{a}$ \\
+      ARM Cortex-A9, V2 \texttt{-O3} & 1903,8 & 0,089 & 1,535$^{b}$ & 2,9$^{b}$ \\
+      ARM + accélérateur (100\,MHz)  & 1254,2 & 0,135 & 1,697$^{b}$ & 2,1$^{b}$ \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+  {\scriptsize $^{a}$ TDP nominal, non mesuré. $^{b}$ Estimation \emph{Report Power} de Vivado, non mesurée.\par}
+  \vspace{0.5em}
+  \begin{itemize}
+    \item Temps réel : \gros{seul le PC}
+    \item Plateforme limitée à quelques watts : \gros{ARM + FPGA} préférable à l'ARM seul (plus rapide, moins d'énergie, $\approx$\,15\,\% du FPGA)
+    \item Temps réel sur Zynq : downdate $\approx 13$ fois plus rapide, donc réduire le trafic (triangle de $P$, simple précision validée, regroupement des mises à jour)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Conclusion}
+  \begin{itemize}
+    \item Résultat \gros{identique bit à bit} du PC jusqu'au FPGA
+    \item Fil conducteur : la \gros{bande passante mémoire}
+      \begin{itemize}
+        \item roofline (Q1, Q2) $\rightarrow$ conception en flux (Q3) $\rightarrow$ mesures limitées par la DDR (Q4)
+      \end{itemize}
+    \item Front de Pareto confirmé sur le circuit réel ; l'estimation HLS ne voit ni la DDR réelle ni le cache
+    \item Q5 : toutes les campagnes sont automatisées (Tcl, Python), synthèses et implémentations en parallèle
+  \end{itemize}
+  \vfill
+  \begin{block}{Perspective}
+    Réduire le volume de données échangé à chaque mise à jour, plutôt qu'accélérer le calcul.
+  \end{block}
+  \vfill
+  \centering\Large Merci. Questions ?
+\end{frame}
+
+% ======================================================================
+\appendix
+\section*{Annexes}
+
+\begin{frame}{Annexe : Q5, automatisation et parallélisation}
+  \begin{table}
+    \small
+    \begin{tabular}{lrrrr}
+      \toprule
+      Étape & Configurations & En parallèle & Séquentiel & Mesuré \\
+      \midrule
+      Synthèse HLS (Q3)    & 10 & 4 & $\approx$\,4\,min  & 1,2\,min \\
+      Circuit complet (Q4) & 5  & 2 & $\approx$\,43\,min & $\approx$\,26\,min \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+  \begin{itemize}
+    \item Q1, Q2 : \texttt{run\_q1.sh}, \texttt{campanha\_q2.sh} (compilation, exécution sur carte, CSV)
+    \item Q3 : \texttt{run\_q3\_dse.py} (directives dans la configuration HLS, synthèses en parallèle)
+    \item Q4 : \texttt{build\_hw.tcl} (Vivado batch) et \texttt{run\_q4\_hw.py} (plusieurs Vivado en parallèle)
+    \item Pièges contournés : cartes du Vivado Store en mode batch, dossier Google Drive en lecture seule, chemins Windows $>$ 260 caractères
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Annexe : accélération en fonction de $n$ (\texttt{ii1}, 100\,MHz)}
+  \begin{table}
+    \small
+    \begin{tabular}{rrrrr}
+      \toprule
+      $n$ & Logiciel ARM & Accélérateur (total) & dont cache & Accélération \\
+      \midrule
+      16  & 0,004\,ms & 0,32\,ms & 0,30\,ms & 0,01 \\
+      64  & 0,058\,ms & 1,39\,ms & 1,27\,ms & 0,04 \\
+      128 & 0,24\,ms  & 0,72\,ms & 0,40\,ms & 0,33 \\
+      256 & 1,03\,ms  & 1,41\,ms & 0,40\,ms & 0,73 \\
+      400 & 3,30\,ms  & 2,66\,ms & 0,45\,ms & 1,24 \\
+      600 & 7,92\,ms  & 5,27\,ms & 0,45\,ms & 1,50 \\
+      835 & 15,8\,ms  & 9,15\,ms & 0,44\,ms & \textbf{1,72} \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+  \begin{itemize}
+    \item Le coût du cache est presque fixe : il domine pour les petites matrices
+    \item Pour $n = 64$, le flush par plage (421\,Kio, sous le seuil de 512\,Kio) coûte plus que le flush global
+  \end{itemize}
+\end{frame}
+
+\end{document}

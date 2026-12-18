@@ -1,0 +1,11 @@
+
+Q4 BENCH : accelerateur downdate (base 0x40000000)
+BENCH|n=16|reps=200|sw_us=4.3|hw_us=581.1|flush_us=151.4|compute_us=278.9|inval_us=150.7|speedup=0.01|compute_GBs=0.015|diff=0
+BENCH|n=64|reps=200|sw_us=57.8|hw_us=5612.5|flush_us=635.3|compute_us=4344.9|inval_us=632.2|speedup=0.01|compute_GBs=0.015|diff=0
+BENCH|n=128|reps=20|sw_us=235.0|hw_us=17723.0|flush_us=202.1|compute_us=17324.9|inval_us=195.5|speedup=0.01|compute_GBs=0.015|diff=0
+BENCH|n=256|reps=20|sw_us=1030.5|hw_us=69557.6|flush_us=204.4|compute_us=69157.2|inval_us=195.5|speedup=0.01|compute_GBs=0.015|diff=0
+BENCH|n=400|reps=5|sw_us=3294.2|hw_us=169238.7|flush_us=250.8|compute_us=168791.9|inval_us=195.6|speedup=0.02|compute_GBs=0.015|diff=0
+BENCH|n=600|reps=5|sw_us=7913.6|hw_us=380107.7|flush_us=250.6|compute_us=379661.0|inval_us=195.6|speedup=0.02|compute_GBs=0.015|diff=0
+BENCH|n=835|reps=5|sw_us=15763.4|hw_us=735741.0|flush_us=248.0|compute_us=735297.1|inval_us=195.5|speedup=0.02|compute_GBs=0.015|diff=0
+BENCH_STATUS=PASS
+AUTO_CAMPAIGN_COMPLETE=YES

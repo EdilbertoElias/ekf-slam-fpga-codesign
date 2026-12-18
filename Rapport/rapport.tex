@@ -1,0 +1,1268 @@
+% ======================================================================
+% CSC_5RO06_TA - Projet 1 (2026) : co-conception materielle/logicielle
+% Rapport de groupe - modele IEEE (IEEEtran, conference)
+% Compiler : pdflatex rapport.tex  (x2)  - ou Overleaf (dossier Rapport/ entier)
+% ======================================================================
+\documentclass[conference,a4paper]{IEEEtran}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{icomma}          % virgule decimale en mode mathematique
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{cite}
+\usepackage{xcolor}
+
+\graphicspath{{figures/}}
+\newcommand{\afaire}[1]{\textcolor{red}{\textbf{[À faire : #1]}}}
+
+\begin{document}
+
+\title{Co-conception matérielle/logicielle d'un EKF-SLAM~2D :\\
+évaluation sur PC, sur ARM Cortex-A9 et sur FPGA Zynq}
+
+\author{
+\IEEEauthorblockN{Edilberto ELIAS XAVIER JUNIOR, Gustavo DE MACENA BARRETO,\\
+João victor FERRO AMOROSINI, Luiza GONCALVES SOARES}
+\IEEEauthorblockA{ENSTA Paris, Institut Polytechnique de Paris\\
+Cours CSC\_5RO06\_TA -- Accélérateurs matériels pour l'IA et la robotique\\
+\{edilberto.elias, gustavo.barreto, joao-victor.ferro, luiza.goncalves\}@ensta-paris.fr}
+}
+
+\maketitle
+
+% ----------------------------------------------------------------------
+\begin{abstract}
+Nous évaluons une application de localisation et cartographie simultanées
+(EKF-SLAM~2D) sur trois cibles : un processeur généraliste de PC, le processeur
+embarqué ARM Cortex-A9 de la carte Zybo Z7-20 et un accélérateur matériel sur le
+FPGA du Zynq XC7Z020. Sur PC (Intel Core i7-11800H), le profilage montre que la
+mise à jour de covariance de rang~2 représente 97,5\,\% du temps d'exécution.
+En combinant les options de compilation de gcc, trois variantes algorithmiques de
+ce noyau et une parallélisation OpenMP, le temps de traitement des deux jeux de
+données (Forest01 et Forest02, 169\,s de séquence réelle) passe de 412,8\,s à
+7,5\,s, soit une accélération de 55, sans aucune modification du résultat
+numérique. Un modèle roofline mesuré montre que le noyau est limité par la bande
+passante mémoire et non par le calcul, ce qui oriente la conception de
+l'accélérateur FPGA. Sur le Cortex-A9, le même code (V2, \texttt{-O3}) traite les
+deux séquences en 1904\,s, soit 67 fois plus lentement que le PC et environ
+11 fois plus lentement que le temps réel ; le noyau y atteint 65\,\% de la
+bande passante DDR mesurée, ce qui borne l'accélération possible tant que la
+matrice de covariance reste en DDR. Les estimations de synthèse HLS d'un
+accélérateur de ce noyau sur le XC7Z020 donnent un élément traité par cycle
+avec environ 15\,\% des LUT et des DSP, un front de Pareto entre latence et
+ressources, et une accélération attendue d'environ 3 sur l'application, limitée
+par la bande passante mémoire. Intégré au Zynq et mesuré sur la carte,
+l'accélérateur produit un résultat identique bit à bit et réduit le temps de
+l'application de 1904 à 1254\,s (accélération de 1,52), la bande passante de
+la DDR et la cohérence de cache logicielle limitant le gain.
+\end{abstract}
+
+\begin{IEEEkeywords}
+co-conception matériel/logiciel, EKF-SLAM, optimisation de compilation,
+OpenMP, modèle roofline, Zynq, synthèse de haut niveau
+\end{IEEEkeywords}
+
+% ======================================================================
+\section{Introduction}
+
+La co-conception matérielle/logicielle consiste à répartir une application entre
+logiciel sur processeur et accélérateurs matériels, afin de trouver le meilleur
+compromis entre performance et coût (surface, énergie, effort de conception).
+Ce projet applique cette démarche à une fonction d'IA embarquée pour la robotique,
+évaluée dans trois configurations : (1)~sur un processeur généraliste de PC,
+(2)~sur le processeur embarqué ARM de la carte Zybo Z7-20, (3)~comme accélérateur matériel
+sur le FPGA XC7Z020 connecté au processeur par le bus AXI.
+
+Parmi les applications proposées (YOLOv4, SLAM, LLM), nous avons choisi
+l'EKF-SLAM~2D, dont le noyau de calcul dominant est une opération de type
+multiplication de matrices, conformément à l'objectif du projet.
+La section~\ref{sec:appli} présente l'application et les jeux de test, la
+section~\ref{sec:q1} l'évaluation sur PC (Q1), les
+sections~\ref{sec:q2} à~\ref{sec:q5} les évaluations sur ARM et FPGA (Q2 à Q5),
+et la section~\ref{sec:synthese} la comparaison des trois configurations.
+
+% ======================================================================
+\section{Application et jeux de test}
+\label{sec:appli}
+
+\subsection{EKF-SLAM 2D}
+
+Le filtre de Kalman étendu (EKF) estime conjointement la pose du robot et la
+position des amers (ici des troncs d'arbres)~\cite{thrun2005}. L'état est
+$\mathbf{x} = [x, y, \theta, m_{1,x}, m_{1,y}, \dots]^\top$, de dimension
+$n = 3 + 2N$ pour $N$ amers actifs, et l'observation d'un amer est un couple
+(distance, gisement). Chaque observation déclenche une mise à jour :
+\begin{align}
+\mathbf{K} &= \mathbf{P}\mathbf{H}^\top\mathbf{S}^{-1},
+\qquad \mathbf{S} = \mathbf{H}\mathbf{P}\mathbf{H}^\top + \mathbf{R},\\
+\mathbf{P} &\leftarrow \mathbf{P} - \mathbf{K}\,(\mathbf{P}\mathbf{H}^\top)^\top .
+\label{eq:downdate}
+\end{align}
+Comme $\mathbf{H}$ ne porte que sur la pose et un amer, $\mathbf{P}\mathbf{H}^\top$
+et $\mathbf{K}$ sont des matrices $n\times 2$ : l'équation~\eqref{eq:downdate}
+est une mise à jour de rang~2 de la matrice $n\times n$ entière, soit
+$O(n^2)$ opérations par observation. C'est ce noyau, appelé \emph{downdate} de
+covariance dans la suite, qui domine le temps d'exécution
+(section~\ref{sec:q1-profil}).
+
+L'implémentation est en C, en double précision, avec association de données
+connue (identifiants globaux). Une fenêtre active de 10~pas limite la carte à
+416~amers, donc $n \le 835$ ; toute la mémoire de travail est statique
+(10,7\,Mio, dont la matrice $\mathbf{P}$ de $835^2 \times 8$\,octets
+$\approx$~5,6\,Mo), ce qui est compatible avec le 1\,Gio de DDR3L de la carte Zybo Z7-20.
+
+\subsection{Jeux de test}
+
+Deux jeux de données réels en forêt sont intégrés au code sous forme d'en-têtes C
+(tableau~\ref{tab:datasets}). La dimension de l'état varie au cours de chaque
+séquence (de 3 jusqu'à 809), ce qui fournit naturellement des tailles de
+problème variables. Un mode réduit (\texttt{SLAM\_RUN\_LIMIT}, par ex. 150~pas)
+sert aux essais rapides et à la validation sur carte.
+
+\begin{table}[!t]
+\caption{Jeux de données utilisés}
+\label{tab:datasets}
+\centering
+\begin{tabular}{lrr}
+\toprule
+ & Forest01 & Forest02 \\
+\midrule
+Pas de temps & 617 & 1063 \\
+Durée réelle de la séquence (s) & 62,1 & 107,1 \\
+Période d'un pas (ms) & 100,7 & 100,8 \\
+Observations & 84\,668 & 152\,460 \\
+Mises à jour EKF & 76\,467 & 141\,972 \\
+Amers distincts & 8\,201 & 10\,488 \\
+Dimension maximale de l'état & 809 & 765 \\
+Taille du rosbag d'origine (Go) & 21,9 & 22,4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Critères de validation}
+
+Chaque exécution affiche l'erreur quadratique moyenne (RMSE) de position par
+rapport à la vérité terrain, la pose finale et le statut \texttt{PASS}. Une
+optimisation n'est retenue que si ces valeurs restent inchangées.
+
+% ======================================================================
+\section{Q1 -- Évaluation de performances sur PC}
+\label{sec:q1}
+
+\subsection{Configuration d'exécution}
+
+Le tableau~\ref{tab:config} résume la configuration matérielle et logicielle.
+Les plafonds de performance ont été mesurés par un micro-benchmark
+(section~\ref{sec:q1-roofline}). Le temps est mesuré par
+\texttt{clock\_gettime(CLOCK\_MONOTONIC)} autour de la boucle de traitement,
+hors chargement. Le PC est alimenté sur secteur, en mode performance.
+
+\begin{table}[!t]
+\caption{Configuration d'exécution (Q1)}
+\label{tab:config}
+\centering
+\begin{tabular}{ll}
+\toprule
+Processeur & Intel Core i7-11800H (Tiger Lake-H, 10\,nm) \\
+Cœurs / threads & 8 / 16 \\
+Fréquence & 2,3\,GHz (base), jusqu'à 4,6\,GHz (turbo) \\
+Enveloppe thermique & TDP 45\,W (configurable à 35\,W) \\
+Caches & L1d 48\,Kio et L2 1,25\,Mio par cœur,\\
+ & L3 24\,Mio partagé \\
+Jeu d'instructions & AVX2, FMA, AVX-512 \\
+Mémoire & 16\,Go DDR4 (11\,Gio visibles par WSL2) \\
+Système & Windows 11 + WSL2 (noyau Linux 6.6.87), \\
+ & Ubuntu 22.04.5 LTS \\
+Compilateur & gcc 11.4.0, OpenMP (libgomp) \\
+\midrule
+\multicolumn{2}{l}{\emph{Plafonds mesurés (1 cœur / 8 cœurs)}} \\
+Calcul AVX2+FMA & 68,6 / 388,8 GFLOP/s \\
+Calcul scalaire FMA & 17,4 / 99,3 GFLOP/s \\
+Bande passante L2 & 165 / 648 Go/s \\
+Bande passante L3 & 62 / 334 Go/s \\
+Bande passante DRAM & 26 / 19 Go/s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Méthodologie}
+
+La campagne est entièrement automatisée par un script (\texttt{run\_q1.sh}) qui
+compile, exécute et extrait les résultats dans un fichier CSV, puis par un script
+Python (\texttt{plot\_q1.py}) qui produit les figures. Elle comporte trois étapes :
+\begin{enumerate}
+\item \textbf{Profilage} de la version de référence (\texttt{-O2}), avec des
+compteurs de temps par bloc fonctionnel activés à la compilation.
+\item \textbf{Options de compilation $\times$ variantes} : 6 jeux d'options
+\cite{gcc} (\texttt{-O0}, \texttt{-O1}, \texttt{-O2}, \texttt{-O3}, \texttt{-Ofast},
+\texttt{-O3 -march=native}) pour 3 variantes du noyau, sur 1 thread.
+\item \textbf{Parallélisation OpenMP} avec les meilleures options, de 1 à 16 threads.
+\end{enumerate}
+Dans les tableaux, \texttt{-O3n} désigne \texttt{-O3 -march=native}.
+Chaque configuration traite les deux jeux de données complets et est répétée
+3~fois ; nous retenons la médiane du temps total Forest01 + Forest02. L'écart
+entre répétitions est de 2,8\,\% en médiane.
+
+Les variantes ne modifient que la fonction de downdate~\eqref{eq:downdate} ;
+elles sont sélectionnées à la compilation par une macro, le reste du code étant
+identique :
+\begin{itemize}
+\item \textbf{V0 (référence)} : calcul de $\mathbf{P}-\mathbf{K}(\mathbf{P}\mathbf{H}^\top)^\top$
+dans un tampon, puis symétrisation complète
+$\mathbf{P} = \tfrac12(\mathbf{T}+\mathbf{T}^\top)$ ; trois parcours de la matrice,
+dont un par colonnes.
+\item \textbf{V1} : calcul en place du seul triangle supérieur et recopie
+symétrique (moitié des paires, résultat identique bit à bit), mais l'écriture
+de $P_{ji}$ reste un accès par colonnes.
+\item \textbf{V2} : un seul parcours de $\mathbf{P}$ par lignes, en place, avec des
+accès contigus vectorisables ; la symétrie est rétablie toutes les 128~mises à
+jour par une symétrisation par blocs.
+\item \textbf{V3} : V2 dont la boucle sur les lignes est parallélisée par
+OpenMP~\cite{openmp} (\texttt{schedule(static)}, activée si $n>64$).
+\end{itemize}
+
+\subsection{Profilage}
+\label{sec:q1-profil}
+
+La figure~\ref{fig:hotspots} et le tableau~\ref{tab:profil} montrent que le
+downdate de covariance représente 97,4\,\% (Forest01) et 97,5\,\% (Forest02) du
+temps total. Le calcul du gain de Kalman et la prédiction représentent chacun
+moins de 1,5\,\%. Selon la loi d'Amdahl~\cite{amdahl1967}, accélérer uniquement
+ce noyau borne l'accélération globale à $1/(1-0{,}975) \approx 40$. Nous
+concentrons donc l'optimisation sur ce noyau, qui est aussi le candidat naturel
+pour l'accélérateur FPGA.
+
+\begin{table}[!t]
+\caption{Profilage de la référence V0 compilée en \texttt{-O2}}
+\label{tab:profil}
+\centering
+\begin{tabular}{lrr}
+\toprule
+Bloc & Forest01 & Forest02 \\
+\midrule
+Downdate de covariance & 97,42\,\% & 97,55\,\% \\
+Calcul de $\mathbf{P}\mathbf{H}^\top$ et du gain $\mathbf{K}$ & 1,41\,\% & 1,28\,\% \\
+Prédiction ($\mathbf{FPF}^\top + \mathbf{GQG}^\top$) & 0,56\,\% & 0,55\,\% \\
+Initialisation d'amers & 0,11\,\% & 0,09\,\% \\
+Autres & $<$0,2\,\% & $<$0,2\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_points_chauds.png}
+\caption{Part du temps d'exécution par bloc (référence V0, \texttt{-O2}, Forest01 + Forest02).}
+\label{fig:hotspots}
+\end{figure}
+
+\subsection{Options de compilation et variantes algorithmiques}
+
+Le tableau~\ref{tab:temps} et la figure~\ref{fig:temps} donnent les temps
+d'exécution sur un thread.
+
+\begin{table}[!t]
+\caption{Temps d'exécution Forest01 + Forest02 (s), 1 thread, médiane de 3 exécutions}
+\label{tab:temps}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Options & V0 & V1 & V2 \\
+\midrule
+\texttt{-O0} & 412,8 & 220,1 & 169,0 \\
+\texttt{-O1} & 110,1 & 63,7 & 50,5 \\
+\texttt{-O2} & 111,7 & 70,0 & 45,4 \\
+\texttt{-O3} & 108,4 & 58,1 & 28,5 \\
+\texttt{-Ofast} & 94,8 & 56,8 & 27,9 \\
+\texttt{-O3n} & 80,1 & 38,6 & \textbf{19,1} \\
+\midrule
+Accélération / V0 en \texttt{-O3n} & 1,0 & 2,1 & 4,2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig1_temps_options_variantes.png}
+\caption{Temps d'exécution selon les options de compilation, pour chaque variante (échelle logarithmique).}
+\label{fig:temps}
+\end{figure}
+
+\paragraph*{Effet des options de compilation}
+Le passage de \texttt{-O0} à \texttt{-O1} apporte le gain le plus important
+(3,4 à 3,8 selon la variante) : en \texttt{-O0}, chaque variable est relue et
+réécrite en mémoire à chaque opération, alors qu'en \texttt{-O1} elle reste en
+registre. Pour V0, \texttt{-O1}, \texttt{-O2} et \texttt{-O3} donnent des temps
+quasi identiques (110, 112 et 108\,s) : la lecture de
+$T_{ji}$ par colonnes (pas de $835\times 8$ octets) empêche la vectorisation
+et gaspille les lignes de cache. Avec V2, dont les accès sont contigus, le
+passage de \texttt{-O2} à \texttt{-O3} active la vectorisation automatique
+(gcc~11 ne vectorise pas en \texttt{-O2}) et réduit le temps d'un facteur 1,6.
+\texttt{-Ofast} n'apporte presque rien (2 à 12\,\%), car le noyau n'est pas
+limité par le calcul. Enfin, \texttt{-march=native} autorise les instructions
+AVX2 et FMA de ce processeur et apporte encore un facteur 1,4 à 1,5.
+On note aussi que V1 est environ 10\,\% plus lente en \texttt{-O2} qu'en
+\texttt{-O1}, de façon reproductible sur les trois répétitions.
+
+\paragraph*{Effet de l'algorithme}
+À options égales, V1 est 1,6 à 2,1 fois plus rapide que V0 et V2 l'est 2,2 à
+4,2 fois. Le gain de V2 augmente avec le niveau d'optimisation : c'est
+l'organisation des accès mémoire de V2 qui permet au compilateur de vectoriser.
+Algorithme et compilateur se renforcent donc mutuellement, et la meilleure
+configuration mono-thread (V2, \texttt{-O3 -march=native}, 19,1\,s) est 21,6
+fois plus rapide que la référence en \texttt{-O0}. À l'inverse, la meilleure
+variante sans optimisation (V2 \texttt{-O0}, 169\,s) reste plus lente que la
+pire variante en \texttt{-O1} (V0, 110\,s).
+
+\subsection{Parallélisation OpenMP}
+
+Le tableau~\ref{tab:omp} et la figure~\ref{fig:omp} présentent la variante V3
+compilée en \texttt{-O3 -march=native}.
+
+\begin{table}[!t]
+\caption{Parallélisation OpenMP (V3, \texttt{-O3n})}
+\label{tab:omp}
+\centering
+\begin{tabular}{lrrrrr}
+\toprule
+Threads & 1 & 2 & 4 & 8 & 16 \\
+\midrule
+Temps (s) & 20,0 & 12,6 & 9,1 & \textbf{7,5} & 8,3 \\
+Accélération & 1,00 & 1,59 & 2,21 & \textbf{2,66} & 2,40 \\
+Efficacité & 100\,\% & 80\,\% & 55\,\% & 33\,\% & 15\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.85\columnwidth]{fig2_openmp.png}
+\caption{Accélération de V3 en fonction du nombre de threads OpenMP (tirets : accélération idéale).}
+\label{fig:omp}
+\end{figure}
+
+Sur un thread, le support OpenMP coûte environ 5\,\% (20,0\,s contre 19,1\,s
+pour V2). L'accélération atteint 2,66 avec 8~threads, puis diminue avec 16. Deux
+mesures complémentaires, faites avec les profils de temps, expliquent cette
+saturation :
+\begin{itemize}
+\item \textbf{Loi d'Amdahl.} Avec 8~threads, le downdate lui-même est accéléré
+d'un facteur 3,55 (17,4\,s $\rightarrow$ 4,9\,s), mais il ne représente plus que
+67\,\% du temps total : les 2,4\,s restantes (prédiction, gain de Kalman,
+symétrisation) sont séquentielles et limitent l'accélération globale.
+\item \textbf{Bande passante partagée.} Le downdate atteint 81\,\% du plafond L3
+de 8~cœurs (section~\ref{sec:q1-roofline}). Or ce plafond ne vaut que
+5,4~fois celui d'un cœur (334 contre 62\,Go/s) : ajouter des cœurs n'augmente
+pas la bande passante dans la même proportion.
+\end{itemize}
+S'y ajoutent le coût de synchronisation (218\,439 régions parallèles, d'environ
+34\,$\mu$s chacune avec 8~threads) et la baisse de fréquence en charge
+multi-cœur (68,6\,GFLOP/s sur un cœur, mais 48,6\,GFLOP/s par cœur lorsque les
+8~cœurs calculent). Au-delà de 8~threads, deux threads partagent chaque cœur
+physique (hyper-threading) et se disputent ses unités et ses caches, d'où la
+dégradation à 16~threads. Nous avons aussi vérifié que le placement des threads
+n'intervient pas : 8~threads placés sur les CPU logiques 0 à 7 ou répartis à
+raison d'un par cœur donnent le même temps de downdate (4,90 et 4,92\,s).
+
+\subsection{Modèle roofline}
+\label{sec:q1-roofline}
+
+Le modèle roofline~\cite{williams2009} borne la performance atteignable par
+$\min(\text{crête de calcul},\ I \times \text{bande passante})$, où $I$ est
+l'intensité arithmétique (flop par octet transféré). Les plafonds ont été mesurés
+sur la machine par un micro-benchmark : 12~chaînes FMA indépendantes pour le
+calcul, et un parcours lecture-écriture $a_i \leftarrow s\,a_i + t$ de tableaux
+dimensionnés pour tenir en L2, en L3 ou en DRAM pour la bande passante.
+Le travail du noyau a été compté en instrumentant une copie du code :
+$\sum n^2 = 8{,}31\times 10^{10}$ éléments traités sur 218\,439 appels. Le
+tableau~\ref{tab:roofline} donne le modèle de comptage par élément de
+$\mathbf{P}$ (trafic minimal écrit dans le code, sans réutilisation de cache) et
+les points mesurés, qui utilisent le seul temps du downdate ; la
+figure~\ref{fig:roofline} les place sur le modèle.
+
+\begin{table}[!t]
+\caption{Modèle roofline du downdate}
+\label{tab:roofline}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Variante & flop/élément & octets/élément & $I$ (flop/octet) \\
+\midrule
+V0 & 6 & 40 & 0,15 \\
+V1 & 5 & 16 & 0,31 \\
+V2, V3 & 4 & 16 & 0,25 \\
+\midrule
+Point mesuré & GFLOP/s & Go/s & \% plafond L3 \\
+\midrule
+V0 \texttt{-O0} & 1,3 & 8,9 & 14\,\% \\
+V0 \texttt{-O3n} & 6,3 & 41,9 & 67\,\% \\
+V1 \texttt{-O3n} & 11,5 & 36,8 & 59\,\% \\
+V2 \texttt{-O2} & 8,1 & 32,4 & 52\,\% \\
+V2 \texttt{-O3} & 12,8 & 51,1 & 82\,\% \\
+V2 \texttt{-O3n} & 19,1 & 76,3 & 122\,\% \\
+V3 8 threads & 67,8 & 271,1 & 81\,\%$^{*}$ \\
+\bottomrule
+\multicolumn{4}{l}{\footnotesize $^{*}$ par rapport au plafond L3 de 8 cœurs.}
+\end{tabular}
+\end{table}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.78\textwidth]{fig4_roofline.png}
+\caption{Modèle roofline du downdate de covariance. Traits pleins : plafonds mesurés sur 1~cœur ; tirets : sur 8~cœurs.}
+\label{fig:roofline}
+\end{figure*}
+
+Toutes les variantes ont une intensité arithmétique comprise entre 0,15 et
+0,31\,flop/octet, très à gauche du coude (1,1\,flop/octet pour L3) : le noyau
+est \emph{limité par la mémoire}. La matrice $\mathbf{P}$ (5,6\,Mo) ne tient
+pas dans le L2 d'un cœur mais tient dans le L3, qui est donc le plafond
+pertinent. Trois observations en découlent :
+\begin{itemize}
+\item V0 en \texttt{-O0} se situe à 14\,\% du plafond : sans optimisation, le
+goulot n'est ni la mémoire ni le calcul, mais le surcoût d'instructions.
+\item V2 en \texttt{-O3 -march=native} dépasse le plafond L3 (122\,\%) car,
+tant que la carte est petite, la partie utile de $\mathbf{P}$ tient en L2. Elle
+dépasse aussi la crête scalaire (17,4\,GFLOP/s), ce qui n'est possible que grâce
+à la vectorisation. Cette configuration étant déjà au plafond mémoire, aucune
+option de compilation supplémentaire ne peut l'accélérer notablement ; seule
+une réduction du trafic (type de données plus court, stockage triangulaire,
+regroupement des mises à jour) peut déplacer le point vers la droite.
+\item V1 a la plus forte intensité mais une bande passante effective plus
+faible que V2 (36,8 contre 76,3\,Go/s) : les accès par colonnes gaspillent la
+bande passante disponible.
+\end{itemize}
+Ce modèle suppose un trafic minimal ; le trafic réel de V0 est probablement plus
+élevé à cause des lectures par colonnes. La bande passante DRAM mesurée avec
+8~threads est inférieure à celle mesurée avec un seul thread (19 contre 26\,Go/s),
+ce que nous attribuons à la configuration mémoire du portable et à la
+virtualisation WSL2 ; elle n'influe pas sur l'analyse puisque $\mathbf{P}$ tient
+en L3.
+
+\subsection{Validation numérique}
+
+Les 23~configurations produisent exactement le même RMSE de position
+(1,628\,m sur Forest01 et 3,965\,m sur Forest02, identiques à la 9\textsuperscript{e}
+décimale) et la même pose finale. Ni \texttt{-Ofast}, ni la symétrisation
+périodique de V2, ni la parallélisation ne modifient le résultat : les
+comparaisons de temps portent donc bien sur le même calcul.
+
+\subsection{Synthèse Q1 et contrainte temps réel}
+
+Les données arrivent à 10\,Hz (un pas toutes les 100,7\,ms), et le temps de
+traitement par pas doit rester inférieur à cette période
+(tableau~\ref{tab:tempsreel}). Seules les versions compilées en \texttt{-O0}
+dépassent cette limite. La meilleure configuration (V3, 8~threads) traite un pas
+en moins de 5\,ms et l'ensemble des séquences 22,5~fois plus vite que le temps
+réel.
+
+\begin{table}[!t]
+\caption{Temps de traitement par pas (ms, médiane) et marge temps réel}
+\label{tab:tempsreel}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Configuration & Forest01 & Forest02 & Temps réel / calcul \\
+\midrule
+V0 \texttt{-O0} & 271,5 & 227,1 & 0,41 \\
+V0 \texttt{-O2} & 75,0 & 61,5 & 1,52 \\
+V2 \texttt{-O3n} & 12,8 & 10,7 & 8,87 \\
+V3 8 threads & 4,9 & 4,2 & 22,5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+En résumé, sur PC : (i)~le noyau dominant est une mise à jour de rang~2 limitée
+par la mémoire ; (ii)~les options de compilation apportent un facteur 3,8, dont
+l'essentiel au passage à \texttt{-O1} ; (iii)~la variante algorithmique apporte
+jusqu'à 4,2 et permet la vectorisation, pour un total de 21,6 sur un cœur ;
+(iv)~OpenMP ajoute 2,66 sur 8~cœurs, limité par la partie séquentielle et par
+la bande passante partagée ; (v)~au total, l'accélération atteint 55 sans
+modifier le résultat. Le processeur Cortex-A9 de la carte Zybo Z7-20 (667\,MHz, NEON
+limité à la simple précision, caches plus petits) étant nettement moins
+puissant, la marge temps réel de la cible embarquée est l'enjeu des questions
+suivantes.
+
+% ======================================================================
+\section{Q2 -- Évaluation sur processeur embarqué ARM}
+\label{sec:q2}
+
+\subsection{Portage et configuration d'exécution}
+
+L'application est exécutée en \emph{bare-metal} (BSP \emph{standalone}) sur le
+processeur ARM du Zynq XC7Z020 de la carte Digilent Zybo Z7-20, qui utilise le
+même circuit que la Zedboard. Le design matériel, créé sous Vivado~2026.1, ne
+contient que le système processeur (PS) ; la logique programmable est vide.
+Le code source est celui de la Q1 : seules la mesure du temps et l'affichage
+dépendent de la plateforme. Les jeux de données, intégrés sous forme d'en-têtes
+C, sont chargés en DDR avec l'exécutable, sans système de fichiers. Le
+tableau~\ref{tab:config_arm} résume la configuration.
+
+Nous évaluons la variante V2, la meilleure sur un cœur en Q1. La variante V3
+(OpenMP) n'est pas applicable : l'application bare-metal s'exécute sur un seul
+des deux cœurs. Le temps est mesuré par \texttt{XTime\_GetTime}, qui lit le
+\emph{Global Timer} du Cortex-A9 (333\,MHz, soit la moitié de la fréquence CPU),
+autour de la même boucle de traitement qu'en Q1.
+
+\begin{table}[!t]
+\caption{Configuration d'exécution (Q2)}
+\label{tab:config_arm}
+\centering
+\begin{tabular}{@{}p{2.6cm}p{5.5cm}@{}}
+\toprule
+Carte & Digilent Zybo Z7-20 (Zynq XC7Z020-1) \\
+Processeur & ARM Cortex-A9 double cœur (1 utilisé) \\
+Fréquence & 666,67\,MHz \\
+Caches & L1 32\,Kio I + 32\,Kio D par cœur, L2 512\,Kio partagé (activées) \\
+Calcul flottant & VFPv3 (double) ; NEON en simple précision uniquement \\
+Mémoire & 1\,Gio DDR3L, 32 bits, 533\,MHz \\
+Système & bare-metal, BSP standalone (Vitis 2026.1) \\
+Compilateur & arm-none-eabi-gcc 13.4.0 \\
+Options & \texttt{-mcpu=cortex-a9 -mfpu=vfpv3} \texttt{-mfloat-abi=hard} \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Plafonds mesurés (1 cœur)}} \\
+Calcul double & 0,667 GFLOP/s \\
+Bande passante L1/L2 & 2,24 Go/s$^{*}$ \\
+Bande passante DDR & 1,13 Go/s \\
+\bottomrule
+\multicolumn{2}{@{}l}{\footnotesize $^{*}$ limitée par le cœur, voir section~\ref{sec:q2-roofline}.}
+\end{tabular}
+\end{table}
+
+\subsection{Méthodologie}
+
+La campagne est automatisée par un script (\texttt{campanha\_q2.sh}). Pour
+chaque option de compilation, il recompile l'application, la charge sur la carte
+par JTAG (\texttt{xsdb}), enregistre la sortie série puis extrait les résultats
+dans un fichier CSV. Les figures sont produites par \texttt{plot\_q2.py}. Les
+cinq jeux d'options de la Q1 disponibles pour cette cible sont mesurés
+(\texttt{-O0} à \texttt{-Ofast} ; \texttt{-march=native} n'a pas d'équivalent
+utile ici), sur les deux jeux de données complets et avec le profilage par blocs
+activé. Une exécution complète dure de 32 à 94\,min. Nous avons donc fait une
+seule exécution par configuration : en bare-metal, aucun système d'exploitation
+ni aucune autre tâche ne partage le processeur.
+
+\subsection{Options de compilation}
+
+Le tableau~\ref{tab:temps_arm} et les figures~\ref{fig:q2_temps}
+et~\ref{fig:q2_gain} comparent les temps d'exécution à ceux de la même variante
+sur PC.
+
+\begin{table}[!t]
+\caption{Temps d'exécution de V2 sur Cortex-A9 (s) et comparaison avec le PC (1 thread)}
+\label{tab:temps_arm}
+\centering
+\begin{tabular}{lrrrrr}
+\toprule
+Options & Forest01 & Forest02 & Total & Gain & ARM/PC \\
+\midrule
+\texttt{-O0}    & 2295,2 & 3367,2 & 5662,4 & 1,00 & 33 \\
+\texttt{-O1}    & 1223,2 & 1790,9 & 3014,1 & 1,88 & 60 \\
+\texttt{-O2}    & 1164,3 & 1705,2 & 2869,6 & 1,97 & 63 \\
+\texttt{-O3}    &  775,8 & 1127,9 & 1903,8 & 2,97 & 67 \\
+\texttt{-Ofast} &  771,7 & 1122,4 & \textbf{1894,0} & 2,99 & 68 \\
+\bottomrule
+\multicolumn{6}{l}{\footnotesize Gain : par rapport à \texttt{-O0} sur ARM.} \\
+\multicolumn{6}{l}{\footnotesize ARM/PC : rapport au temps de V2 en Q1.}
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig1_q2_temps_arm_pc.png}
+\caption{Temps d'exécution de V2 selon les options de compilation, sur Cortex-A9 et sur PC (échelle logarithmique) ; $\times N$ : rapport ARM/PC.}
+\label{fig:q2_temps}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig2_q2_acceleration_options.png}
+\caption{Accélération apportée par les options de compilation par rapport à \texttt{-O0}, sur chaque plateforme (V2).}
+\label{fig:q2_gain}
+\end{figure}
+
+Les options de compilation n'apportent qu'un facteur 3,0 sur le Cortex-A9,
+contre 5,9 sur PC. Le passage à \texttt{-O1} (1,9, contre 3,4 sur PC) supprime
+les accès mémoire inutiles aux variables locales, comme sur PC. Le passage de
+\texttt{-O2} à \texttt{-O3} apporte encore un facteur 1,5. Il ne peut pas
+s'agir de vectorisation, puisque le NEON du Cortex-A9 ne calcule pas en double
+précision : ce gain vient d'autres transformations de \texttt{-O3}, que nous
+n'avons pas analysées en détail. \texttt{-Ofast} n'apporte que 0,5\,\% de plus
+que \texttt{-O3}. L'écart avec le PC croît donc avec le niveau d'optimisation :
+le Cortex-A9 est 33 fois plus lent en \texttt{-O0} et 67 fois plus lent en
+\texttt{-O3}. La section~\ref{sec:q2-roofline} explique cette saturation.
+
+\subsection{Profilage}
+
+La figure~\ref{fig:q2_hotspots} montre que la répartition du temps est la même
+que sur PC : en \texttt{-O3}, le downdate de covariance représente 95,8\,\% du
+temps, le calcul de $\mathbf{P}\mathbf{H}^\top$ et du gain 2,1\,\% et la
+prédiction 1,8\,\%. Cette part reste comprise entre 95,5 et 96,2\,\% pour toutes
+les options de compilation. Selon la loi d'Amdahl, accélérer uniquement le
+downdate borne l'accélération globale à $1/(1-0{,}958) \approx 24$. Le downdate
+reste donc le candidat pour l'accélérateur matériel.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_q2_points_chauds.png}
+\caption{Part du temps d'exécution par bloc sur Cortex-A9 (V2, \texttt{-O3}, Forest01 + Forest02).}
+\label{fig:q2_hotspots}
+\end{figure}
+
+\subsection{Modèle roofline}
+\label{sec:q2-roofline}
+
+Les plafonds ont été mesurés sur la carte avec le micro-benchmark de la Q1,
+porté en bare-metal (\texttt{roofline/bench\_roofline\_arm.c}) : 12~chaînes de
+multiply-add indépendantes pour le calcul et le parcours
+$a_i \leftarrow s\,a_i + t$ pour la bande passante. Les points utilisent le temps
+du downdate mesuré sur la carte et le travail compté en Q1
+($\sum n^2 = 8{,}31\times 10^{10}$ éléments), car la trajectoire du filtre est
+identique. Pour V2, l'intensité arithmétique vaut toujours 0,25\,flop/octet
+(tableau~\ref{tab:roofline}). Le tableau~\ref{tab:roofline_arm} et la
+figure~\ref{fig:q2_roofline} donnent les résultats.
+
+\begin{table}[!t]
+\caption{Points roofline du downdate sur Cortex-A9 (V2, $I = 0{,}25$\,flop/octet)}
+\label{tab:roofline_arm}
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Options & Downdate (s) & GFLOP/s & Go/s & \% plafond DDR \\
+\midrule
+\texttt{-O0}    & 5410,1 & 0,061 & 0,25 & 22\,\% \\
+\texttt{-O1}    & 2899,3 & 0,115 & 0,46 & 41\,\% \\
+\texttt{-O2}    & 2761,8 & 0,120 & 0,48 & 43\,\% \\
+\texttt{-O3}    & 1820,2 & 0,183 & 0,73 & 65\,\% \\
+\texttt{-Ofast} & 1808,3 & 0,184 & 0,74 & 65\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.78\textwidth]{fig4_q2_roofline.png}
+\caption{Modèle roofline du downdate de covariance sur Cortex-A9 (plafonds mesurés sur 1~cœur).}
+\label{fig:q2_roofline}
+\end{figure*}
+
+La crête de calcul mesurée, 0,667\,GFLOP/s, correspond à une opération flottante
+double par cycle. Le benchmark donne la même bande passante (2,24\,Go/s) pour des
+tableaux qui tiennent en L1 et en L2. Cette valeur n'est donc pas la bande
+passante des caches, mais le débit maximal du cœur pour ce motif d'accès
+(2~flop et 16~octets par élément). Nous la considérons comme le plafond du cœur
+et non comme un plafond de cache.
+
+La matrice $\mathbf{P}$ atteint $809^2 \times 8$ octets $\approx$~5,2\,Mo, soit
+dix fois la taille du cache L2 : contrairement au PC, où elle tient en L3, le
+plafond pertinent est ici celui de la DDR. Avec $I = 0{,}25$\,flop/octet, très
+à gauche du coude (0,59\,flop/octet), le noyau est \emph{limité par la
+mémoire}. En \texttt{-O0}, il n'atteint que 22\,\% du plafond DDR : le goulot
+est le surcoût d'instructions, comme sur PC. Les options de compilation le
+rapprochent du plafond, jusqu'à 65\,\% en \texttt{-O3}, et \texttt{-Ofast} ne
+change plus rien. Cela explique l'écart entre les plateformes : sur PC,
+\texttt{-O3} vectorise le noyau et $\mathbf{P}$ est servie par le L3
+(62\,Go/s) ; sur le Cortex-A9, sans vectorisation en double et avec
+$\mathbf{P}$ hors du L2, le noyau atteint rapidement la bande passante de la
+DDR, 55 fois plus faible que celle du L3 du PC.
+
+\subsection{Validation numérique}
+
+Les cinq configurations produisent exactement le même RMSE de position
+(1,628\,m sur Forest01 et 3,965\,m sur Forest02) et la même pose finale que les
+23~configurations de la Q1. Le portage, le compilateur ARM et \texttt{-Ofast} ne
+modifient donc pas le résultat.
+
+\subsection{Contrainte temps réel et énergie}
+
+Le tableau~\ref{tab:tempsreel_arm} montre que le Cortex-A9 est loin du temps
+réel : même en \texttt{-O3}, un pas demande 1,06 à 1,26\,s pour une période de
+100,7\,ms, et l'ensemble des séquences est traité 11 fois plus lentement que
+le temps réel.
+
+\begin{table}[!t]
+\caption{Temps de traitement par pas sur Cortex-A9 (ms, moyenne) et marge temps réel}
+\label{tab:tempsreel_arm}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Configuration & Forest01 & Forest02 & Temps réel / calcul \\
+\midrule
+V2 \texttt{-O0} & 3720,0 & 3167,7 & 0,030 \\
+V2 \texttt{-O2} & 1887,1 & 1604,2 & 0,059 \\
+V2 \texttt{-O3} & 1257,5 & 1061,1 & 0,089 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Nous avons estimé la puissance du Zynq avec l'outil \emph{Report Power} de
+Vivado sur le design implémenté : 1,535\,W au total, dont 1,398\,W pour le PS.
+En \texttt{-O3}, le traitement complet consommerait donc environ
+$1{,}535 \times 1904 \approx 2{,}9$\,kJ, contre environ
+$45 \times 28{,}5 \approx 1{,}3$\,kJ sur PC en prenant le TDP nominal. Ces deux
+valeurs sont des estimations et ne donnent qu'un ordre de grandeur : la
+puissance du PC n'a pas été mesurée et un seul cœur actif consomme moins que
+le TDP. Malgré une puissance 30 fois plus faible, le Cortex-A9 n'est donc pas
+plus économe en énergie que le PC pour cette application, car il est
+67 fois plus lent.
+
+\subsection{Synthèse Q2 et conséquences pour l'accélérateur}
+
+En résumé, sur le Cortex-A9 : (i)~le portage est validé à l'identique ;
+(ii)~les options de compilation n'apportent qu'un facteur 3, car le noyau
+atteint 65\,\% de la bande passante DDR dès \texttt{-O3} ; (iii)~le downdate
+représente toujours 96\,\% du temps ; (iv)~le traitement reste 11 fois plus
+lent que le temps réel.
+
+Ces mesures fixent l'objectif de l'accélérateur. Sur Forest01, les blocs autres
+que le downdate occupent déjà environ 54\,ms par pas sur les 100,7\,ms
+disponibles : pour respecter le temps réel, le downdate devrait être accéléré
+d'un facteur 26 environ, presque sans marge. Or, si $\mathbf{P}$ reste en DDR
+et est entièrement relue et réécrite à chaque mise à jour, la bande passante
+borne le gain. La DDR3L de la carte offre 4,26\,Go/s théoriques, et chaque port
+AXI HP vers la logique programmable environ 1,2\,Go/s par sens à 150\,MHz. Le
+débit soutenu étant nettement inférieur au débit théorique, un accélérateur
+qui se contenterait de calculer plus vite gagnerait au mieux un facteur 3
+à~4 sur le downdate. La matrice ne peut pas non plus résider dans la logique
+programmable : les 4,9\,Mb de BRAM du XC7Z020 ($\approx$\,630\,Kio) sont très
+inférieurs à la taille de $\mathbf{P}$, même en simple précision.
+
+Le gain de l'accélérateur dépendra donc surtout de la réduction du trafic
+mémoire, plus que du nombre d'unités de calcul. Plusieurs pistes sont
+possibles : stocker seulement le triangle supérieur de $\mathbf{P}$, ce qui
+divise le trafic par deux sans changer le résultat ; passer en simple
+précision, autre facteur deux, mais dont la stabilité numérique devra être
+vérifiée ; ou regrouper plusieurs mises à jour avant de parcourir $\mathbf{P}$,
+selon le principe de l'EKF compressé~\cite{guivant2001}, dont le gain est
+toutefois limité par la taille des facteurs accumulés et qui complique
+l'insertion et la suppression d'amers. La Q3 évalue d'abord un accélérateur
+qui conserve le calcul en double ; ces pistes restent des perspectives.
+
+Cette étude a des limites : seule V2 a été mesurée sur la carte, le second cœur
+n'est pas utilisé (avec 65\,\% de la bande passante DDR déjà consommée, il
+apporterait peu), et l'énergie est estimée et non mesurée.
+
+% ======================================================================
+\section{Q3 -- Estimation HLS de l'accélérateur}
+\label{sec:q3}
+
+\subsection{Conception de l'accélérateur}
+
+L'accélérateur implémente le downdate~\eqref{eq:downdate}, qui représente
+95,8\,\% du temps sur le Cortex-A9. Il est décrit en C++ et synthétisé avec
+Vitis HLS~2026.1, successeur de Vivado HLS~2019~\cite{ug902}, dont il reprend les
+directives et les rapports, pour le circuit de la carte
+(\texttt{xc7z020clg400-1}). Sa conception découle des mesures de la Q2 :
+\begin{itemize}
+\item $\mathbf{P}$ (jusqu'à 5,2\,Mo) ne tient pas dans les 4,9\,Mb
+($\approx$\,630\,Kio) de BRAM du XC7Z020. Elle reste donc en DDR et traverse
+l'accélérateur une seule fois par appel, ligne par ligne, comme dans V2. Seuls
+$\mathbf{K}$ et $\mathbf{P}\mathbf{H}^\top$ ($n\times 2$, 13\,Ko au plus) sont
+copiés en BRAM au début de l'appel.
+\item Le calcul reste en double précision, dans le même ordre que V2, pour
+conserver un résultat identique bit à bit ; la symétrisation périodique reste
+sur l'ARM.
+\item $\mathbf{P}$ est lue par un port maître AXI (\texttt{m\_axi}, 64~bits)
+et écrite par un autre. Le logiciel passe deux fois la même adresse : chaque
+élément est lu avant d'être écrit et n'est utilisé qu'une fois, et deux ports
+distincts permettent à HLS de faire tourner lecture et écriture en parallèle,
+en rafales (\emph{bursts}). Un troisième port lit $\mathbf{K}$ et
+$\mathbf{P}\mathbf{H}^\top$, et un port esclave AXI-Lite porte les registres de
+commande ($n$, pas des lignes, adresses, démarrage).
+\end{itemize}
+Un banc de test compare l'accélérateur à la fonction V2 sur des matrices
+aléatoires de dimension 3 à 835 : la simulation C donne un résultat identique bit
+à bit, y compris pour les éléments hors de la sous-matrice $n\times n$.
+
+\subsection{Exploration des directives}
+
+Les directives sont placées dans le fichier de configuration du composant
+HLS et non dans le code source. Un script (\texttt{run\_q3\_dse.py}) génère
+une configuration par point, lance les synthèses en parallèle
+(\texttt{v++ -c --mode hls}, quatre à la fois) et extrait les résultats de
+\texttt{csynth.xml} dans un fichier CSV ; les dix synthèses prennent environ
+une minute. Les configurations explorées sont :
+\begin{itemize}
+\item \texttt{naive\_inplace} : variante de code qui lit et écrit $\mathbf{P}$
+par le même pointeur, comme le C d'origine ;
+\item \texttt{nopipe} : sans pipeline (\texttt{pipeline\_loops=0}) ;
+\item \texttt{ii8} à \texttt{ii1} : \texttt{PIPELINE} de la boucle interne avec
+un intervalle d'initiation (II) imposé de 8, 4, 2 ou 1 cycle ;
+\item \texttt{ii1} avec une horloge de 10, 6,67 et 5\,ns (100, 150 et 200\,MHz) ;
+\item \texttt{unroll2} : II\,=\,1, \texttt{UNROLL} d'un facteur 2 et
+\texttt{ARRAY\_PARTITION} cyclique des tableaux en BRAM ;
+\item \texttt{f32} : II\,=\,1 en simple précision, pour mesurer le coût du
+double (le résultat numérique change).
+\end{itemize}
+La latence est celle du pire cas ($n = 835$, fixé par \texttt{LOOP\_TRIPCOUNT}
+car $n$ n'est connu qu'à l'exécution). Le débit compte 16~octets par élément
+de $\mathbf{P}$ (8 lus, 8 écrits). Les \emph{logic cells} sont calculées comme
+$1{,}6\times$ le nombre de LUT, l'équivalence utilisée par Xilinx pour la série~7
+($53\,200 \times 1{,}6 = 85\,120$) ; leur pourcentage est donc égal à celui des
+LUT. Le tableau~\ref{tab:hls} donne les résultats.
+
+\begin{table*}[!t]
+\caption{Estimations de synthèse HLS du downdate (XC7Z020, pire cas $n = 835$)}
+\label{tab:hls}
+\centering
+\begin{tabular}{lrrrrrrrrrl}
+\toprule
+Configuration & Horloge & Latence & Latence & Débit & LUT & FF & DSP & BRAM\,18K & LUT / LC & Pareto \\
+ & cible (ns) & (cycles) & (ms) & (Go/s) & & & & & (\%) & \\
+\midrule
+\texttt{naive\_inplace} & 10   & 15\,352\,323 & 153,5 & 0,07 & 5\,500 & 4\,581 & 14 (6,4\,\%)  & 24 (8,6\,\%) & 10,3 & oui \\
+\texttt{nopipe}         & 10   & 16\,757\,617 & 167,6 & 0,07 & 6\,610 & 5\,364 & 25 (11,4\,\%) & 24 (8,6\,\%) & 12,4 & non \\
+\texttt{ii8}            & 10   &  5\,581\,179 &  55,8 & 0,20 & 6\,506 & 5\,678 & 20 (9,1\,\%)  & 24 (8,6\,\%) & 12,2 & non \\
+\texttt{ii4}            & 10   &  2\,792\,283 &  27,9 & 0,40 & 6\,481 & 5\,810 & 20 (9,1\,\%)  & 24 (8,6\,\%) & 12,2 & oui \\
+\texttt{ii2}            & 10   &  1\,397\,835 &  14,0 & 0,80 & 6\,536 & 5\,888 & 20 (9,1\,\%)  & 24 (8,6\,\%) & 12,3 & oui \\
+\texttt{ii1}            & 10   &     700\,611 &   7,0 & 1,59 & 8\,233 & 7\,012 & 34 (15,5\,\%) & 24 (8,6\,\%) & 15,5 & non \\
+\texttt{ii1}            & 6,67 &     700\,628 &   4,7 & 2,39 & 8\,229 & 7\,796 & 34 (15,5\,\%) & 24 (8,6\,\%) & 15,5 & oui \\
+\texttt{ii1}            & 5$^{*}$ &  700\,641 &   4,6 & 2,43 & 8\,280 & 8\,594 & 32 (14,5\,\%) & 24 (8,6\,\%) & 15,6 & oui \\
+\texttt{unroll2}        & 10   &     734\,813 &   7,3 & 1,52 & 8\,694 & 7\,076 & 28 (12,7\,\%) & 24 (8,6\,\%) & 16,3 & non \\
+\midrule
+\texttt{f32} (simple)   & 10   &     700\,605 &   7,0 & 1,59 & 5\,567 & 5\,122 & 16 (7,3\,\%)  & 12 (4,3\,\%) & 10,5 & -- \\
+\bottomrule
+\multicolumn{11}{l}{\footnotesize Disponible : 53\,200 LUT, 106\,400 FF, 220 DSP, 280 BRAM\,18K (4,9\,Mb). Pareto : front latence / logic cells, configurations en double.} \\
+\multicolumn{11}{l}{\footnotesize $^{*}$ cible non atteinte : période estimée 6,56\,ns, utilisée pour la latence en ms.}
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.85\textwidth]{fig5_q3_pareto.png}
+\caption{Latence estimée d'un appel ($n = 835$) en fonction des ressources, pour chaque configuration HLS ; en orange, le front de Pareto des configurations en double précision.}
+\label{fig:q3_pareto}
+\end{figure*}
+
+\subsection{Analyse}
+
+\paragraph*{Interface et pipeline}
+La configuration de référence (\texttt{ii1}, 10\,ns) atteint II\,=\,1 : HLS
+fusionne les deux boucles en une seule de $835^2$ itérations et infère des
+rafales en lecture et en écriture. La latence, 700\,611 cycles, correspond à
+environ un cycle par élément de $\mathbf{P}$. La variante \texttt{naive\_inplace},
+qui lit et écrit par le même pointeur, est 22 fois plus lente : HLS ne peut pas
+prouver que l'écriture d'une itération ne modifie pas la donnée lue par la
+suivante et attend la fin de chaque écriture (II\,=\,22). La façon d'écrire
+l'accès à la mémoire compte donc autant que les directives. Sans pipeline, il
+faut 24 cycles par élément.
+
+\paragraph*{Compromis et front de Pareto}
+La figure~\ref{fig:q3_pareto} montre la latence en fonction des logic cells et
+des DSP. Les configurations non dominées sur l'axe des logic cells
+(\texttt{naive\_inplace}, \texttt{ii4}, \texttt{ii2}, \texttt{ii1} à 6,67 et
+5\,ns) forment une courbe décroissante : réduire la latence coûte des
+ressources, avec un rendement décroissant. Passer de II\,=\,2 à II\,=\,1 divise
+la latence par deux, mais fait passer les LUT de 12,3 à 15,5\,\% et les DSP de
+9,1 à 15,5\,\%, car HLS ne peut plus partager les opérateurs entre cycles. Le
+front a donc bien la forme d'une courbe de Pareto au sens de l'optimisation
+multiobjectif. Plusieurs points sont dominés : \texttt{nopipe} est plus lent et
+plus coûteux que \texttt{ii8} ; \texttt{ii1} à 10\,ns utilise les mêmes LUT et
+DSP que \texttt{ii1} à 6,67\,ns pour une latence plus grande ; \texttt{unroll2}
+consomme plus de ressources sans gagner en latence. Dans ce dernier cas, la
+boucle atteint II\,=\,2 pour deux éléments, soit toujours un élément par cycle :
+le port de 64~bits n'en fournit pas davantage, et la perte de la fusion des
+boucles ajoute 5\,\%. On retrouve, à l'intérieur du circuit, la limitation par
+la mémoire observée en Q2.
+
+\paragraph*{Horloge et précision}
+Avec II\,=\,1, la cible de 150\,MHz est atteinte (période estimée 6,56\,ns),
+mais pas celle de 200\,MHz : l'additionneur double ne la supporte pas, et cette
+configuration fonctionne en pratique à environ 150\,MHz. La simple précision
+divise par deux les DSP et les BRAM et réduit les LUT d'un tiers, à latence
+identique : le coût du double porte sur les ressources et non sur le temps,
+puisque la latence est fixée par le port mémoire. Elle n'est pas retenue, car
+elle modifie le résultat du filtre.
+
+\subsection{Projection sur l'application et limites}
+
+Avec le meilleur point en double (II\,=\,1, 150\,MHz) et le travail compté en
+Q1 ($\sum n^2 = 8{,}31\times 10^{10}$), le downdate prendrait 557\,s sur les deux
+séquences, contre 1820\,s sur le Cortex-A9, soit une accélération de 3,3. Le
+temps total passerait de 1904 à environ 641\,s (facteur 3,0), ce qui reste
+3,8 fois plus lent que le temps réel (169\,s).
+
+Ces valeurs sont des bornes optimistes. HLS suppose que la mémoire répond sans
+attente : avec II\,=\,1, l'accélérateur demande 0,8\,Go/s en lecture et autant
+en écriture à 100\,MHz, soit 100\,\% d'occupation d'un port de 64~bits, et
+2,4\,Go/s au total à 150\,MHz, ce qui approche le débit soutenu de la DDR. Le
+coût fixe de chacun des 218\,439 appels (écriture des registres, démarrage,
+attente de fin) et la maintenance des caches de l'ARM sur $\mathbf{P}$ ne sont
+pas comptés. Seules les mesures sur carte de la Q4 permettront de les chiffrer.
+
+En résumé, la Q3 montre que : (i)~le downdate se synthétise en un circuit qui
+traite un élément de $\mathbf{P}$ par cycle avec environ 15\,\% des LUT et des
+DSP et 9\,\% des BRAM du XC7Z020 ; (ii)~les directives forment un front de Pareto
+entre latence et ressources ; (iii)~le débit est limité par le port mémoire, de
+sorte que le déroulage ou la simple précision n'apportent pas de gain de
+latence ; (iv)~le gain attendu, environ 3 sur l'application, reste insuffisant
+pour le temps réel tant que $\mathbf{P}$ transite par la DDR à chaque mise à jour.
+
+% ======================================================================
+\section{Q4 -- Mesures sur FPGA}
+\label{sec:q4}
+
+\subsection{Intégration matérielle}
+
+Chaque configuration HLS de la Q3 est exportée comme IP et intégrée avec le
+processeur dans un design Vivado~2026.1 construit par script (mode batch). Le
+processeur commande l'accélérateur par son port maître \texttt{M\_AXI\_GP0}
+(registres AXI-Lite : adresses, $n$, pas des lignes, démarrage et fin). Les trois
+ports maîtres de l'accélérateur accèdent directement à la DDR par un AXI
+SmartConnect et le port esclave \texttt{S\_AXI\_HP0} (64~bits), sans passer par
+les caches de l'ARM. L'horloge de la logique programmable est celle de la
+synthèse HLS : 100\,MHz, ou 142,9\,MHz pour la configuration ciblant 150\,MHz,
+car le PS ne produit que des divisions entières de son PLL de 1\,GHz.
+
+Six configurations sont implémentées. La simple précision n'est pas retenue,
+car elle ne donne pas le même résultat que le logiciel, ni \texttt{unroll2},
+déjà dominée en Q3. Le tableau~\ref{tab:q4hw} donne les ressources du circuit
+complet, le timing après routage et la puissance estimée. Toutes les
+configurations respectent leur contrainte d'horloge. Les ressources diffèrent
+des estimations HLS : moins de LUT (7\,299 contre 8\,233 pour \texttt{ii1} à
+100\,MHz) et de BRAM, mais 4\,000 à 5\,000 FF de plus, dus aux interconnexions
+AXI. La puissance du circuit reste dominée par le PS (1,40\,W) ; la logique
+programmable ajoute 0,1 à 0,2\,W aux 1,535\,W du design sans accélérateur de la
+Q2.
+
+\begin{table*}[!t]
+\caption{Circuit complet (PS + accélérateur) après implémentation}
+\label{tab:q4hw}
+\centering
+\begin{tabular}{lrrrrrrr}
+\toprule
+Configuration & Horloge (MHz) & WNS (ns) & LUT & FF & DSP & BRAM (blocs 36\,Kb) & Puissance (W) \\
+\midrule
+\texttt{naive\_inplace} & 100   & +1,66 & 6\,671 (12,5\,\%) &  9\,820 (9,2\,\%)  & 14 (6,4\,\%)  & 10 (7,1\,\%) & 1,647 \\
+\texttt{nopipe}         & 100   & +1,41 & 6\,506 (12,2\,\%) & 10\,000 (9,4\,\%)  & 25 (11,4\,\%) & 10 (7,1\,\%) & 1,671 \\
+\texttt{ii4}            & 100   & +1,97 & 6\,672 (12,5\,\%) & 10\,092 (9,5\,\%)  & 20 (9,1\,\%)  & 10 (7,1\,\%) & 1,655 \\
+\texttt{ii2}            & 100   & +1,58 & 6\,676 (12,5\,\%) & 10\,171 (9,6\,\%)  & 20 (9,1\,\%)  & 10 (7,1\,\%) & 1,656 \\
+\texttt{ii1}            & 100   & +0,60 & 7\,299 (13,7\,\%) & 11\,091 (10,4\,\%) & 34 (15,5\,\%) & 10 (7,1\,\%) & 1,697 \\
+\texttt{ii1}            & 142,9 & +0,17 & 7\,394 (13,9\,\%) & 11\,976 (11,3\,\%) & 34 (15,5\,\%) & 10 (7,1\,\%) & 1,765 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Logiciel et protocole de mesure}
+
+Un appel à l'accélérateur comporte trois phases, mesurées séparément avec le
+\emph{Global Timer} : (1)~\emph{flush} des lignes de cache de $\mathbf{P}$,
+$\mathbf{K}$ et $\mathbf{P}\mathbf{H}^\top$ modifiées par l'ARM, pour que
+l'accélérateur lise des données à jour en DDR ; (2)~écriture des registres,
+démarrage et attente de la fin du calcul ; (3)~invalidation des lignes de
+$\mathbf{P}$ en cache, pour que l'ARM relise le résultat écrit en DDR. Les
+fonctions de maintenance par plage parcourent la zone ligne par ligne
+(32~octets) ; au-delà de 512\,Kio (taille du cache L2), il est moins coûteux de
+nettoyer tout le cache, ce que fait le pilote avant et après le calcul. Le même
+exécutable sert pour toutes les configurations, qui exposent les mêmes registres
+à la même adresse.
+
+Deux programmes sont exécutés sur la carte. Un micro-benchmark applique, pour
+$n$ de 16 à 835, une série de downdates à la même matrice en logiciel (V2,
+\texttt{-O3}, comme en Q2) et sur l'accélérateur, puis compare les deux matrices
+$835\times 835$ bit à bit. L'application EKF complète utilise ensuite une
+variante~4 dans laquelle le downdate est confié à l'accélérateur, la
+symétrisation périodique restant sur l'ARM.
+
+\subsection{Résultats}
+
+\paragraph*{Validation}
+Les six configurations donnent un résultat identique bit à bit au logiciel pour
+toutes les dimensions testées, et l'EKF accéléré reproduit exactement le RMSE
+(1,628\,m et 3,965\,m) et la pose finale de la Q1 et de la Q2. C'est possible
+en virgule flottante parce que l'accélérateur effectue les mêmes opérations
+IEEE~754 en double, dans le même ordre, sans opération fusionnée.
+
+\paragraph*{Mesures et comparaison aux estimations}
+Le tableau~\ref{tab:q4bench} et la figure~\ref{fig:q4} donnent les temps mesurés
+pour $n = 835$. Plus une configuration demande de bande passante, plus elle
+s'écarte de l'estimation HLS, qui suppose une mémoire sans attente : avec
+II\,=\,4 ou II\,=\,2, le calcul atteint 94 à 97\,\% du débit estimé ; avec
+II\,=\,1, la DDR n'en fournit que 80\,\%. L'accélérateur obtient néanmoins
+1,81\,Go/s par le port HP0 à 142,9\,MHz, davantage que les 1,13\,Go/s mesurés
+par le processeur en Q2. La variante \texttt{naive\_inplace} est 4,8 fois plus
+lente que prévu : chaque lecture attend la fin de l'écriture précédente et donc
+un aller-retour complet vers la DDR, d'environ 105~cycles, alors que HLS
+supposait 22~cycles.
+
+\begin{table*}[!t]
+\caption{Temps mesurés d'un appel sur la carte ($n = 835$) et comparaison aux estimations HLS de la Q3}
+\label{tab:q4bench}
+\centering
+\begin{tabular}{lrrrrrrr}
+\toprule
+Configuration & Calcul mesuré & Estimation HLS & Efficacité & Débit & Cache & Total & Accélération \\
+ & (ms) & (ms) & (\%) & (Go/s) & (ms) & (ms) & / ARM \\
+\midrule
+\texttt{ii1}, 142,9\,MHz & 6,18 & 4,90 & 79 & 1,81 & 0,44 & 6,62 & 2,38 \\
+\texttt{ii1}, 100\,MHz   & 8,71 & 7,01 & 80 & 1,28 & 0,44 & 9,15 & 1,72 \\
+\texttt{ii2}             & 14,9 & 14,0 & 94 & 0,75 & 0,44 & 15,4 & 1,03 \\
+\texttt{ii4}             & 28,9 & 27,9 & 97 & 0,39 & 0,44 & 29,3 & 0,54 \\
+\texttt{nopipe}          & 168,5 & 167,6 & 99 & 0,07 & 0,44 & 169,0 & 0,09 \\
+\texttt{naive\_inplace}  & 735,3 & 153,5 & 21 & 0,02 & 0,44 & 735,7 & 0,02 \\
+\bottomrule
+\multicolumn{8}{l}{\footnotesize Logiciel sur l'ARM (V2, \texttt{-O3}) : 15,8\,ms. Cache : flush et invalidation par l'ARM.} \\
+\multicolumn{8}{l}{\footnotesize Débit : 16~octets par élément de $\mathbf{P}$, phase de calcul seule.}
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.85\textwidth]{fig6_q4_pareto.png}
+\caption{Accélérateur mesuré sur la carte ($n = 835$). À gauche : temps d'un appel en fonction des logic cells du circuit complet, avec le front de Pareto ; à droite : part de chaque phase dans le temps d'un appel.}
+\label{fig:q4}
+\end{figure*}
+
+\paragraph*{Front de Pareto du circuit complet}
+Les configurations non dominées (\texttt{nopipe}, \texttt{ii4}, \texttt{ii2},
+\texttt{ii1} à 100 puis 142,9\,MHz) forment de nouveau une courbe décroissante :
+la forme de Pareto est confirmée sur le circuit réel. Le front diffère toutefois
+de celui de la Q3 : \texttt{naive\_inplace}, qui y figurait comme circuit le
+moins coûteux, est désormais dominée par \texttt{nopipe}, plus rapide et plus
+petite. Seule la mesure révèle le coût réel de sa dépendance mémoire.
+
+\paragraph*{Coût de la cohérence de cache}
+Pour $n = 835$, le flush et l'invalidation coûtent 0,44\,ms par appel, soit 5\,\%
+du temps de \texttt{ii1}. Ce coût, à peu près fixe, domine pour les petites
+matrices : à 100\,MHz, l'accélérateur est 75 fois plus lent que l'ARM pour
+$n = 16$ et ne devient avantageux qu'à partir de $n \approx 300$
+(accélération de 0,73 à $n = 256$, 1,24 à $n = 400$, 1,72 à $n = 835$). Pour
+$n = 64$, la zone de 421\,Kio reste sous le seuil de 512\,Kio et le flush par
+plage coûte 0,64\,ms, plus que le flush global ($\approx$\,0,2\,ms) ; un seuil
+plus bas réduirait ce cas. Dans l'EKF, la dimension de l'état reste
+généralement entre 450 et 800, ce qui limite l'impact de ce coût fixe.
+
+\paragraph*{Application complète}
+Avec \texttt{ii1} à 100\,MHz, l'EKF traite Forest01 en 499,3\,s et Forest02 en
+755,0\,s, soit 1254\,s au total contre 1904\,s sur l'ARM seul en Q2 : une
+accélération de 1,52 sur l'application et de 1,55 sur le downdate (1176\,s
+contre 1820\,s). Sur ces 1176\,s, le calcul de l'accélérateur représente
+1074\,s et la maintenance des caches 92\,s (8\,\%). Le downdate représente
+encore 94\,\% du temps total. Le traitement reste 7,4 fois plus lent que le temps
+réel (809 et 710\,ms par pas, pour une période de 100,7\,ms). L'énergie estimée
+passe d'environ 2,9\,kJ à $1{,}70 \times 1254 \approx 2{,}1$\,kJ : la puissance
+augmente un peu, mais le traitement est plus court.
+
+\subsection{Synthèse Q4}
+
+En résumé : (i)~l'accélérateur intégré au Zynq produit un résultat identique bit
+à bit au logiciel et reproduit exactement l'EKF ; (ii)~les mesures confirment le
+front de Pareto, mais le modifient : la variante qui néglige la dépendance
+mémoire, optimale en ressources selon HLS, est dominée sur carte ; (iii)~la
+bande passante de la DDR limite le meilleur circuit à 80\,\% du débit estimé,
+tout en dépassant celle obtenue par le processeur ; (iv)~la cohérence de cache
+logicielle impose un coût fixe qui rend l'accélérateur inutile pour les petites
+matrices ; (v)~sur l'application complète, le gain est de 1,52 à 100\,MHz, en
+deçà de l'estimation de la Q3 (environ 3 à 150\,MHz) et loin du temps réel. Le
+facteur limitant reste le transit de $\mathbf{P}$ par la DDR à chaque mise à
+jour, comme l'avaient indiqué les modèles roofline de la Q1 et de la Q2.
+
+\begin{table*}[!t]
+\caption{Comparaison des trois configurations sur l'application complète}
+\setlength{\tabcolsep}{4pt}
+\label{tab:comparaison}
+\centering
+\begin{tabular}{lrrrrl}
+\toprule
+Configuration & Temps (s) & Temps réel / calcul & Puissance (W) & Énergie (kJ) & Ressources FPGA \\
+\midrule
+PC i7-11800H, V2 \texttt{-O3}, 1 cœur      &   28,5 & 5,9   & 45$^{a}$    & 1,3$^{a}$  & -- \\
+PC i7-11800H, V3 \texttt{-O3n}, 8 threads  &    7,5 & 22,5  & 45$^{a}$    & 0,34$^{a}$ & -- \\
+Cortex-A9, V2 \texttt{-O3}                 & 1903,8 & 0,089 & 1,535$^{b}$ & 2,9$^{b}$  & -- \\
+Cortex-A9 + accélérateur (\texttt{ii1}, 100\,MHz) & 1254,2 & 0,135 & 1,697$^{b}$ & 2,1$^{b}$ & 13,7\,\% LUT, 15,5\,\% DSP, 7,1\,\% BRAM \\
+\bottomrule
+\multicolumn{6}{l}{\footnotesize $^{a}$ TDP nominal, non mesuré (majorant pour un cœur actif).} \\
+\multicolumn{6}{l}{\footnotesize $^{b}$ Estimation \emph{Report Power} de Vivado pour le Zynq, non mesurée.}
+\end{tabular}
+\end{table*}
+
+% ======================================================================
+\section{Q5 -- Automatisation (TCL) et parallélisation}
+\label{sec:q5}
+
+Toutes les campagnes de ce projet sont automatisées par des scripts, ce qui
+rend les résultats reproductibles et permet d'explorer plus de configurations
+qu'à la main (tableau~\ref{tab:q5}) :
+\begin{itemize}
+\item \textbf{Q1 et Q2} : \texttt{run\_q1.sh} et \texttt{campanha\_q2.sh}
+compilent, exécutent (sur la carte par \texttt{xsdb} pour la Q2) et extraient
+les résultats en CSV. La campagne ARM des quatre niveaux d'optimisation a
+tourné sans intervention pendant 2\,h\,44.
+\item \textbf{Q3} : \texttt{run\_q3\_dse.py} génère un fichier de configuration
+HLS par point de l'espace de conception (directives \texttt{PIPELINE},
+\texttt{UNROLL}, \texttt{ARRAY\_PARTITION}, horloge, options de compilation),
+lance les synthèses Vitis HLS en parallèle et lit les rapports
+\texttt{csynth.xml}. Les directives sont placées dans la configuration et non
+dans le code : ajouter un point revient à ajouter une ligne au script.
+\item \textbf{Q4} : \texttt{build\_hw.tcl} construit le système complet en
+mode batch Vivado (block design, connexions AXI, adresses, synthèse,
+implémentation, bitstream, rapports de ressources, de timing et de puissance) ;
+\texttt{run\_q4\_hw.py} lance plusieurs instances de Vivado en parallèle, une par
+configuration, puis \texttt{run\_q4\_board.sh} programme la carte et enregistre
+les mesures.
+\end{itemize}
+
+\begin{table}[!t]
+\caption{Exploration automatisée et parallélisée (PC de développement)}
+\label{tab:q5}
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Étape & Config. & Parallèle & Séquentiel & Mesuré \\
+\midrule
+HLS (Q3)    & 10 & 4 & $\approx$\,4\,min  & 1,2\,min \\
+Vivado (Q4) & 5  & 2 & $\approx$\,43\,min & $\approx$\,26\,min \\
+\bottomrule
+\multicolumn{5}{l}{\footnotesize Séquentiel : somme des durées individuelles} \\
+\multicolumn{5}{l}{\footnotesize (24\,s par synthèse HLS, 8,6\,min par implémentation).}
+\end{tabular}
+\end{table}
+
+Le nombre d'instances simultanées est limité par la mémoire du PC (chaque
+Vivado en utilise plusieurs gigaoctets) ; le même script, lancé sur plusieurs machines du réseau,
+étendrait l'exploration sans modification. L'automatisation a aussi exigé de
+contourner trois pièges de l'environnement, documentés dans les guides : en mode
+batch, Vivado ne trouve pas les fichiers de carte installés par le Vivado Store
+(chemin à donner explicitement) ; le dossier du projet, synchronisé par Google
+Drive, est marqué en lecture seule et Vivado refuse d'y écrire (projets créés
+hors de ce dossier) ; enfin, l'empaquetage d'IP dépasse la limite de
+260~caractères des chemins Windows si le dossier de travail est trop profond.
+
+% ======================================================================
+\section{Comparaison des trois configurations}
+\label{sec:synthese}
+
+Le tableau~\ref{tab:comparaison} compare les trois configurations sur
+l'application complète (Forest01 + Forest02, 169\,s de séquence réelle), avec
+le même résultat numérique dans tous les cas.
+
+
+Seul le PC respecte la contrainte temps réel : la meilleure configuration traite
+les séquences 22,5 fois plus vite que leur durée, et même un seul cœur est
+5,9 fois plus rapide que le temps réel. Le Cortex-A9 est 67 fois plus lent que le
+PC sur un cœur, à cause d'une fréquence plus faible, de l'absence de
+vectorisation en double précision et d'une bande passante mémoire 55 fois
+inférieure à celle du cache L3 du PC. L'accélérateur réduit ce temps d'un
+facteur 1,52 en n'occupant qu'environ 15\,\% du FPGA, mais la carte reste
+7,4 fois plus lente que le temps réel.
+
+Du point de vue énergétique, les valeurs sont des estimations (TDP pour le PC,
+\emph{Report Power} pour le Zynq) et ne donnent qu'un ordre de grandeur.
+L'accélérateur réduit l'énergie de la carte d'environ 27\,\% (2,1 contre
+2,9\,kJ), car la puissance augmente de 11\,\% seulement pour un temps réduit d'un
+tiers. Le PC multi-cœur reste cependant le plus économe sur l'ensemble du
+traitement, sa puissance plus élevée étant compensée par un temps 170 fois plus
+court.
+
+Le meilleur compromis dépend donc de la contrainte. Si le robot peut embarquer
+un processeur de PC portable (masse, encombrement et consommation de quelques
+dizaines de watts), c'est la seule solution testée qui tient le temps réel. Si
+la plateforme est limitée à quelques watts, la configuration ARM + FPGA est
+préférable à l'ARM seul : plus rapide et moins énergivore, pour une faible part
+des ressources du circuit, et sans changement du résultat. Pour qu'elle atteigne
+le temps réel, le downdate devrait tenir en 91\,s, les autres traitements
+occupant déjà 78\,s sur les 169\,s disponibles : il faudrait donc le rendre
+environ 13 fois plus rapide, ce qui passe par une réduction du trafic mémoire : stockage du seul triangle de $\mathbf{P}$, simple précision
+après validation numérique, ou regroupement des mises à jour~\cite{guivant2001}.
+
+% ======================================================================
+\section{Conclusion}
+
+Nous avons évalué un EKF-SLAM~2D sur un PC, sur le processeur Cortex-A9 d'un
+Zynq et avec un accélérateur matériel sur le FPGA du même circuit, en
+conservant à chaque étape un résultat identique bit à bit à la référence. Le
+profilage a désigné dès la Q1 un noyau dominant, la mise à jour de covariance de
+rang~2, qui représente 94 à 98\,\% du temps selon la plateforme.
+
+Le fil conducteur de l'étude est la bande passante mémoire. Les modèles roofline
+mesurés sur PC et sur ARM ont montré que ce noyau, avec 0,25\,flop par octet,
+est limité par la mémoire et non par le calcul. Cette analyse a orienté
+l'accélérateur, qui fait transiter $\mathbf{P}$ par la DDR en flux continu
+plutôt que de multiplier les unités de calcul, et elle explique les résultats :
+les options de compilation n'apportent qu'un facteur 3 sur ARM, le déroulage de
+boucle n'apporte rien en HLS, et sur la carte le meilleur circuit atteint 80\,\%
+du débit estimé, limité par la DDR.
+
+L'exploration des directives HLS forme un front de Pareto entre latence et
+ressources, confirmé sur le circuit complet. La comparaison des estimations et
+des mesures montre aussi les limites de l'estimation : HLS suppose une mémoire
+idéale, et la variante qui la sollicite le plus mal, optimale en ressources selon
+HLS, s'avère dominée sur la carte ; de même, la cohérence de cache logicielle
+impose un coût fixe qu'aucun outil de synthèse ne modélise. Au total,
+l'accélérateur réduit le temps de l'application d'un facteur 1,52 et son énergie
+d'environ 27\,\% par rapport à l'ARM seul.
+
+Aucune des solutions embarquées testées n'atteint le temps réel ; seul le PC y
+parvient. La suite naturelle consiste à réduire le volume de données échangé à
+chaque mise à jour plutôt qu'à accélérer le calcul, et à porter la même démarche
+de mesure, d'estimation et de validation sur ces nouvelles variantes.
+
+% ======================================================================
+\section*{Reproductibilité}
+
+Les sources et scripts sont fournis avec le projet : \texttt{Q1\_PC/ekf\_pc\_q1.c}
+(variantes V0 à V3), \texttt{run\_q1.sh} et \texttt{plot\_q1.py} (campagne et
+figures), \texttt{roofline/} (micro-benchmark, mesures et figure roofline). Les
+résultats bruts (CSV, journaux, informations machine) sont dans
+\texttt{Q1\_PC/results\_i7-11800H\_20260928\_2157/}. Pour la Q2 :
+\texttt{Q2\_ARM/campanha\_q2.sh} et \texttt{plot\_q2.py} (campagne sur carte et
+figures), \texttt{Q2\_ARM/roofline/} (micro-benchmark bare-metal, plafonds
+mesurés et figure roofline), résultats bruts dans
+\texttt{Q2\_ARM/resultado\_completo\_O*.txt} et \texttt{resumo\_V2.csv}. Pour la
+Q3 : \texttt{Q3\_HLS/src/} (noyau et banc de test), \texttt{run\_q3\_dse.py}
+(exploration des directives), \texttt{plot\_q3.py} (figure) et
+\texttt{resultats\_q3.csv} (résultats). Pour la Q4 : \texttt{Q4\_FPGA/hw/build\_hw.tcl}
+et \texttt{run\_q4\_hw.py} (circuit complet), \texttt{Q4\_FPGA/sw/} (pilote,
+micro-benchmark, EKF variante~4), \texttt{run\_q4\_board.sh} (exécution sur carte),
+\texttt{plot\_q4.py} (figure), \texttt{hw\_q4.csv} et \texttt{results\_q4.csv}
+(résultats), \texttt{results/} (sorties brutes de la carte).
+
+% ======================================================================
+\begin{thebibliography}{9}
+
+\bibitem{thrun2005}
+S.~Thrun, W.~Burgard et D.~Fox, \emph{Probabilistic Robotics}.
+Cambridge, MA, USA : MIT Press, 2005.
+
+\bibitem{amdahl1967}
+G.~M. Amdahl, «~Validity of the single processor approach to achieving large
+scale computing capabilities~», in \emph{Proc. AFIPS Spring Joint Computer
+Conference}, 1967, p.~483--485.
+
+\bibitem{williams2009}
+S.~Williams, A.~Waterman et D.~Patterson, «~Roofline: an insightful visual
+performance model for multicore architectures~», \emph{Communications of the
+ACM}, vol.~52, n\textsuperscript{o}~4, p.~65--76, 2009.
+
+\bibitem{gcc}
+Free Software Foundation, «~Using the GNU Compiler Collection (GCC 11.4)~»,
+section «~Options That Control Optimization~». [En ligne]. Disponible :
+\url{https://gcc.gnu.org/onlinedocs/gcc-11.4.0/gcc/Optimize-Options.html}
+
+\bibitem{openmp}
+OpenMP Architecture Review Board, \emph{OpenMP Application Programming
+Interface, version~4.5}, 2015.
+
+\bibitem{guivant2001}
+J.~E. Guivant et E.~M. Nebot, «~Optimization of the simultaneous localization
+and map-building algorithm for real-time implementation~», \emph{IEEE
+Transactions on Robotics and Automation}, vol.~17, n\textsuperscript{o}~3,
+p.~242--257, 2001.
+
+\bibitem{xapp1170}
+D.~Bagni, A.~Di~Fresco, J.~Noguera et F.~M. Vallina, «~A Zynq accelerator for
+floating point matrix multiplication designed with Vivado HLS~», Xilinx,
+XAPP1170 (v2.0), 2016.
+
+\bibitem{ug902}
+Xilinx, \emph{Vivado Design Suite User Guide: High-Level Synthesis}, UG902
+(v2019.1), 2019.
+
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,6 @@
+threads=1
+peak_scalar_fma_gflops=17.36
+peak_avx2_fma_gflops=68.62
+bw_L2_gbs=164.76
+bw_L3_gbs=62.40
+bw_DRAM_gbs=25.98

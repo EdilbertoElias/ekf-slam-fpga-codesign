@@ -1,0 +1,214 @@
+Opened with baud rate: 115200
+q1_downdate_variant=2
+q1_omp_threads=1
+
+============================================================
+ EKF-SLAM 2D AUTOMATED CAMPAIGN: FOREST01 -> FOREST02
+ state=[x,y,yaw, lm1_x,lm1_y,...]
+ obs=[range,bearing]
+ One executable, two independent dataset runs.
+ Platform: Zynq-7000 Cortex-A9 bare-metal (Vitis standalone)
+ Timer: XTime_GetTime (Global Timer, CPU/2)
+============================================================
+WARNING: cannot create trajectory file: results/ekf_Forest01-2D_trajectory.csv
+
+AUTO_DATASET_BEGIN=Forest01-2D
+AUTO_DATASET_STEPS=5
+
+============================================================
+ EKF-SLAM 2D DOUBLE -- REFERENCE REPORT
+============================================================
+dataset_name=Forest01-2D
+dataset_total_steps=617
+executed_steps=5
+dataset_unique_feature_ids=8201
+raw_rosbag_size_GB_decimal=21.9
+dataset_reference_observations=84668
+dataset_reference_obs_min=110
+dataset_reference_obs_mean=137.225284
+dataset_reference_obs_max=157
+dataset_reference_peak_active_H10=403
+profile_sections=ON
+dataset_header_bytes=2023760
+sequence_time_s=62.129939079
+association_mode=KNOWN_GLOBAL_IDS
+precision=double
+robot_dof=3
+landmark_dof=2
+measurement_dof=2
+measurement_model=range_2d,bearing
+max_observations_per_step=160
+active_horizon_steps=10
+active_landmark_capacity=416
+ekf_state_capacity=835
+static_working_memory_bytes=11192744
+static_working_memory_MiB=10.674
+observations=693
+observations_per_step=138.600
+landmark_initializations=195
+measurement_updates_attempted=498
+measurement_updates_ok=498
+numerical_failures=0
+capacity_drops=0
+landmark_evictions=0
+peak_active_landmarks=195
+final_active_landmarks=195
+peak_state_dimension=393
+algorithm_s=4.322735952
+wall_s_including_progress=4.322735952
+progress_output_s=0.000000000
+ms_per_step=864.547190
+steps_per_s=1.157
+observations_per_s=160.315
+gt_samples=5
+rmse_position_2d_m=0.007565190
+rmse_yaw_rad=0.008935913
+accuracy_status=AVAILABLE_ON_HAS_GT_SAMPLES
+final_pose_xy_yaw=0.004128517,-0.001662328,-0.003600397
+platform=Zynq-7000 Cortex-A9 bare-metal (Vitis standalone)
+build_date=Oct  6 2026
+build_time=01:37:17
+benchmark_complete=NO_DEBUG_RUN_LIMIT
+status=PASS
+============================================================
+
+================ EKF-SLAM 2D SECTION PROFILING ================
+profiling_enabled=YES
+profiling_note=Use SLAM_PROFILE_SECTIONS=0 for final clean latency after hotspot selection.
+timer_overhead_ticks_estimate=18
+PROFILE|group=MAJOR|block=active_map_eviction|calls=5|time_s=0.000019770|pct_total=0.000|avg_us=3.954|min_us=0.567|max_us=5.526
+PROFILE|group=MAJOR|block=prediction_total|calls=5|time_s=0.050978950|pct_total=1.179|avg_us=10195.790|min_us=16.458|max_us=16168.455
+PROFILE|group=MAJOR|block=association_lookup|calls=693|time_s=0.001713033|pct_total=0.040|avg_us=2.472|min_us=0.102|max_us=5.790
+PROFILE|group=MAJOR|block=landmark_initialization_total|calls=195|time_s=0.019116911|pct_total=0.442|avg_us=98.035|min_us=8.508|max_us=191.676
+PROFILE|group=MAJOR|block=measurement_update_total|calls=498|time_s=4.249666151|pct_total=98.310|avg_us=8533.466|min_us=4671.897|max_us=17470.901
+PROFILE|group=MAJOR|block=ground_truth_eval|calls=5|time_s=0.000002928|pct_total=0.000|avg_us=0.586|min_us=0.471|max_us=0.687
+PROFILE_DETAIL_BEGIN
+PROFILE|group=PREDICTION_DETAIL|block=motion_jacobian_state_F_3x3|calls=5|time_s=0.000004689|pct_total=0.000|avg_us=0.938|min_us=0.528|max_us=2.139
+PROFILE|group=PREDICTION_DETAIL|block=motion_jacobian_delta_G_3x3|calls=5|time_s=0.000001620|pct_total=0.000|avg_us=0.324|min_us=0.249|max_us=0.354
+PROFILE|group=PREDICTION_DETAIL|block=pose_compose_se2|calls=5|time_s=0.000003252|pct_total=0.000|avg_us=0.650|min_us=0.423|max_us=0.957
+PROFILE|group=PREDICTION_DETAIL|block=covariance_propagation_FPF_GQG|calls=5|time_s=0.050958748|pct_total=1.179|avg_us=10191.750|min_us=11.604|max_us=16164.450
+PROFILE|group=INIT_DETAIL|block=geometry_and_jacobians_2d|calls=195|time_s=0.000256203|pct_total=0.006|avg_us=1.314|min_us=0.696|max_us=2.283
+PROFILE|group=INIT_DETAIL|block=cross_covariance_2d|calls=195|time_s=0.017893868|pct_total=0.414|avg_us=91.763|min_us=2.004|max_us=184.635
+PROFILE|group=INIT_DETAIL|block=landmark_covariance_2d|calls=195|time_s=0.000752403|pct_total=0.017|avg_us=3.858|min_us=3.801|max_us=4.791
+PROFILE|group=UPDATE_DETAIL|block=measurement_model_H_S_2d|calls=498|time_s=0.006878580|pct_total=0.159|avg_us=13.812|min_us=12.066|max_us=17.760
+PROFILE|group=UPDATE_DETAIL|block=spd2_inverse|calls=498|time_s=0.000393681|pct_total=0.009|avg_us=0.791|min_us=0.561|max_us=1.866
+PROFILE|group=UPDATE_DETAIL|block=PHt_and_K_gain_rank2|calls=498|time_s=0.196419687|pct_total=4.544|avg_us=394.417|min_us=277.374|max_us=449.364
+PROFILE|group=UPDATE_DETAIL|block=state_correction_2d|calls=498|time_s=0.012614019|pct_total=0.292|avg_us=25.329|min_us=18.579|max_us=28.698
+PROFILE|group=UPDATE_DETAIL|block=covariance_rank2_downdate|calls=498|time_s=4.031839608|pct_total=93.271|avg_us=8096.063|min_us=4357.362|max_us=16995.134
+PROFILE_DETAIL_END
+profile_major_sum_s=4.321497744
+profile_unattributed_loop_s=0.001238208
+HOTSPOT_RANKING_BEGIN
+HOTSPOT|rank=1|block=measurement_update_total|time_s=4.249666151|pct_total=98.310
+HOTSPOT|rank=2|block=prediction_total|time_s=0.050978950|pct_total=1.179
+HOTSPOT|rank=3|block=landmark_initialization_total|time_s=0.019116911|pct_total=0.442
+HOTSPOT|rank=4|block=association_lookup|time_s=0.001713033|pct_total=0.040
+HOTSPOT|rank=5|block=active_map_eviction|time_s=0.000019770|pct_total=0.000
+HOTSPOT_RANKING_END
+IP_CANDIDATE_GUIDE=The dense EKF covariance propagation and rank-2 update remain primary accelerator candidates.
+===============================================================
+AUTO_DATASET_END=Forest01-2D|status=PASS
+
+AUTO_NEXT_DATASET=Forest02
+WARNING: cannot create trajectory file: results/ekf_Forest02-2D_trajectory.csv
+
+AUTO_DATASET_BEGIN=Forest02-2D
+AUTO_DATASET_STEPS=5
+
+============================================================
+ EKF-SLAM 2D DOUBLE -- REFERENCE REPORT
+============================================================
+dataset_name=Forest02-2D
+dataset_total_steps=1063
+executed_steps=5
+dataset_unique_feature_ids=10488
+raw_rosbag_size_GB_decimal=22.4
+dataset_reference_observations=152460
+dataset_reference_obs_min=120
+dataset_reference_obs_mean=143.424271
+dataset_reference_obs_max=158
+dataset_reference_peak_active_H10=381
+profile_sections=ON
+dataset_header_bytes=3486640
+sequence_time_s=107.113156080
+association_mode=KNOWN_GLOBAL_IDS
+precision=double
+robot_dof=3
+landmark_dof=2
+measurement_dof=2
+measurement_model=range_2d,bearing
+max_observations_per_step=160
+active_horizon_steps=10
+active_landmark_capacity=416
+ekf_state_capacity=835
+static_working_memory_bytes=11192744
+static_working_memory_MiB=10.674
+observations=723
+observations_per_step=144.600
+landmark_initializations=194
+measurement_updates_attempted=529
+measurement_updates_ok=529
+numerical_failures=0
+capacity_drops=0
+landmark_evictions=0
+peak_active_landmarks=194
+final_active_landmarks=194
+peak_state_dimension=391
+algorithm_s=4.597129147
+wall_s_including_progress=4.597129147
+progress_output_s=0.000000000
+ms_per_step=919.425829
+steps_per_s=1.088
+observations_per_s=157.272
+gt_samples=5
+rmse_position_2d_m=0.011983282
+rmse_yaw_rad=0.002318276
+accuracy_status=AVAILABLE_ON_HAS_GT_SAMPLES
+final_pose_xy_yaw=0.000747721,0.007476448,-0.001867867
+platform=Zynq-7000 Cortex-A9 bare-metal (Vitis standalone)
+build_date=Oct  6 2026
+build_time=01:37:17
+benchmark_complete=NO_DEBUG_RUN_LIMIT
+status=PASS
+============================================================
+
+================ EKF-SLAM 2D SECTION PROFILING ================
+profiling_enabled=YES
+profiling_note=Use SLAM_PROFILE_SECTIONS=0 for final clean latency after hotspot selection.
+timer_overhead_ticks_estimate=18
+PROFILE|group=MAJOR|block=active_map_eviction|calls=5|time_s=0.000019836|pct_total=0.000|avg_us=3.967|min_us=0.105|max_us=5.580
+PROFILE|group=MAJOR|block=prediction_total|calls=5|time_s=0.051948520|pct_total=1.130|avg_us=10389.704|min_us=15.417|max_us=16155.108
+PROFILE|group=MAJOR|block=association_lookup|calls=723|time_s=0.001799418|pct_total=0.039|avg_us=2.489|min_us=0.117|max_us=5.652
+PROFILE|group=MAJOR|block=landmark_initialization_total|calls=194|time_s=0.018913280|pct_total=0.411|avg_us=97.491|min_us=9.024|max_us=190.659
+PROFILE|group=MAJOR|block=measurement_update_total|calls=529|time_s=4.523160774|pct_total=98.391|avg_us=8550.398|min_us=5252.778|max_us=18229.298
+PROFILE|group=MAJOR|block=ground_truth_eval|calls=5|time_s=0.000002451|pct_total=0.000|avg_us=0.490|min_us=0.318|max_us=0.639
+PROFILE_DETAIL_BEGIN
+PROFILE|group=PREDICTION_DETAIL|block=motion_jacobian_state_F_3x3|calls=5|time_s=0.000005043|pct_total=0.000|avg_us=1.009|min_us=0.537|max_us=1.950
+PROFILE|group=PREDICTION_DETAIL|block=motion_jacobian_delta_G_3x3|calls=5|time_s=0.000001539|pct_total=0.000|avg_us=0.308|min_us=0.252|max_us=0.345
+PROFILE|group=PREDICTION_DETAIL|block=pose_compose_se2|calls=5|time_s=0.000003030|pct_total=0.000|avg_us=0.606|min_us=0.441|max_us=1.071
+PROFILE|group=PREDICTION_DETAIL|block=covariance_propagation_FPF_GQG|calls=5|time_s=0.051928279|pct_total=1.130|avg_us=10385.656|min_us=10.722|max_us=16151.259
+PROFILE|group=INIT_DETAIL|block=geometry_and_jacobians_2d|calls=194|time_s=0.000240156|pct_total=0.005|avg_us=1.238|min_us=0.654|max_us=2.670
+PROFILE|group=INIT_DETAIL|block=cross_covariance_2d|calls=194|time_s=0.017712347|pct_total=0.385|avg_us=91.301|min_us=1.671|max_us=183.879
+PROFILE|group=INIT_DETAIL|block=landmark_covariance_2d|calls=194|time_s=0.000746184|pct_total=0.016|avg_us=3.846|min_us=3.801|max_us=4.476
+PROFILE|group=UPDATE_DETAIL|block=measurement_model_H_S_2d|calls=529|time_s=0.007268775|pct_total=0.158|avg_us=13.741|min_us=12.297|max_us=16.035
+PROFILE|group=UPDATE_DETAIL|block=spd2_inverse|calls=529|time_s=0.000416631|pct_total=0.009|avg_us=0.788|min_us=0.540|max_us=1.323
+PROFILE|group=UPDATE_DETAIL|block=PHt_and_K_gain_rank2|calls=529|time_s=0.208556970|pct_total=4.537|avg_us=394.248|min_us=296.838|max_us=449.868
+PROFILE|group=UPDATE_DETAIL|block=state_correction_2d|calls=529|time_s=0.013391451|pct_total=0.291|avg_us=25.315|min_us=19.686|max_us=28.812
+PROFILE|group=UPDATE_DETAIL|block=covariance_rank2_downdate|calls=529|time_s=4.291919854|pct_total=93.361|avg_us=8113.270|min_us=4915.791|max_us=17739.866
+PROFILE_DETAIL_END
+profile_major_sum_s=4.595844280
+profile_unattributed_loop_s=0.001284867
+HOTSPOT_RANKING_BEGIN
+HOTSPOT|rank=1|block=measurement_update_total|time_s=4.523160774|pct_total=98.391
+HOTSPOT|rank=2|block=prediction_total|time_s=0.051948520|pct_total=1.130
+HOTSPOT|rank=3|block=landmark_initialization_total|time_s=0.018913280|pct_total=0.411
+HOTSPOT|rank=4|block=association_lookup|time_s=0.001799418|pct_total=0.039
+HOTSPOT|rank=5|block=active_map_eviction|time_s=0.000019836|pct_total=0.000
+HOTSPOT_RANKING_END
+IP_CANDIDATE_GUIDE=The dense EKF covariance propagation and rank-2 update remain primary accelerator candidates.
+===============================================================
+AUTO_DATASET_END=Forest02-2D|status=PASS
+
+AUTO_CAMPAIGN_COMPLETE=YES
+FOREST01_STATUS=PASS
+FOREST02_STATUS=PASS

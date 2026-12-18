@@ -1,0 +1,9 @@
+name,variant,flags,threads,places,downdate_s,total_s
+V0_O0,0,"-O0",1,-,374.512704,382.426840
+V0_O3n,0,"-O3 -march=native",1,-,79.369953,81.328479
+V1_O3n,1,"-O3 -march=native",1,-,36.090283,37.689470
+V2_O2,2,"-O2",1,-,41.075138,43.346977
+V2_O3,2,"-O3",1,-,25.992537,27.698797
+V2_O3n,2,"-O3 -march=native",1,-,17.411032,18.917389
+V3_O3n_T8_campagne,3,"-O3 -march=native",8,campagne,4.903209,7.294279
+V3_O3n_T8_coeurs,3,"-O3 -march=native",8,cores,4.915965,7.287007

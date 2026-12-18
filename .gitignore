@@ -1,0 +1,10 @@
+*.elf
+*.bit
+*.xsa
+*.o
+bin/
+build/
+.Xil/
+*.jou
+*.log
+__pycache__/
